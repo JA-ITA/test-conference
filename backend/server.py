@@ -1109,7 +1109,10 @@ async def get_meetings(
     
     # Non-admin users can only see their own meetings
     if current_user.role != UserRole.ADMIN:
-        query["organizer_id"] = current_user.id
+        query["$or"] = [
+            {"organizer_id": current_user.id},
+            {"user_id": current_user.id}  # For backward compatibility
+        ]
     elif organizer_id:
         query["organizer_id"] = organizer_id
     
@@ -1130,7 +1133,18 @@ async def get_meetings(
         ]
     
     meetings = await db.bookings.find(query).skip(skip).limit(limit).to_list(limit)
-    return [Meeting(**meeting) for meeting in meetings]
+    
+    # Convert each meeting, handling backward compatibility
+    result_meetings = []
+    for meeting in meetings:
+        try:
+            converted_meeting = await convert_booking_to_meeting(meeting)
+            result_meetings.append(converted_meeting)
+        except Exception as e:
+            logger.error(f"Error converting meeting {meeting.get('id', 'unknown')}: {str(e)}")
+            continue
+    
+    return result_meetings
 
 @api_router.get("/meetings/{meeting_id}", response_model=Meeting)
 async def get_meeting(meeting_id: str, current_user: User = Depends(get_current_user)):
@@ -1138,11 +1152,17 @@ async def get_meeting(meeting_id: str, current_user: User = Depends(get_current_
     if not meeting:
         raise HTTPException(status_code=404, detail="Meeting not found")
     
-    # Check permissions
-    if current_user.role != UserRole.ADMIN and meeting["organizer_id"] != current_user.id:
+    # Check permissions (handle both old and new format)
+    user_can_access = (
+        current_user.role == UserRole.ADMIN or 
+        meeting.get("organizer_id") == current_user.id or
+        meeting.get("user_id") == current_user.id  # Backward compatibility
+    )
+    
+    if not user_can_access:
         raise HTTPException(status_code=403, detail="Permission denied")
     
-    return Meeting(**meeting)
+    return await convert_booking_to_meeting(meeting)
 
 @api_router.post("/meetings", response_model=Meeting)
 async def create_meeting(
