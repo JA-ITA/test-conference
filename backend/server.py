@@ -546,6 +546,15 @@ async def get_dashboard_stats(current_user: User = Depends(get_current_user)):
         "total_users": total_users
     }
 
+# Add your routes to the router instead of directly to app
+@api_router.get("/")
+async def root():
+    return {"message": "Conference Room Booking System API", "status": "running"}
+
+@app.get("/")
+async def app_root():
+    return {"message": "Conference Room Booking System", "docs": "/docs"}
+
 # Include the router in the main app
 app.include_router(api_router)
 
