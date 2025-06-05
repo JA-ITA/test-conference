@@ -1465,10 +1465,19 @@ async def get_dashboard_stats(current_user: User = Depends(get_current_user)):
         total_users = await db.users.count_documents({"is_active": True})
         pending_meetings = await db.bookings.count_documents({"status": MeetingStatus.CONFIRMED})
     else:
-        total_meetings = await db.bookings.count_documents({"organizer_id": current_user.id})
+        # Handle both old and new format for user meetings
+        total_meetings = await db.bookings.count_documents({
+            "$or": [
+                {"organizer_id": current_user.id},
+                {"user_id": current_user.id}  # Backward compatibility
+            ]
+        })
         total_users = None
         pending_meetings = await db.bookings.count_documents({
-            "organizer_id": current_user.id,
+            "$or": [
+                {"organizer_id": current_user.id},
+                {"user_id": current_user.id}  # Backward compatibility
+            ],
             "status": MeetingStatus.CONFIRMED
         })
     
@@ -1488,7 +1497,10 @@ async def get_dashboard_stats(current_user: User = Depends(get_current_user)):
         "status": MeetingStatus.CONFIRMED
     }
     if current_user.role != UserRole.ADMIN:
-        query["organizer_id"] = current_user.id
+        query["$or"] = [
+            {"organizer_id": current_user.id},
+            {"user_id": current_user.id}  # Backward compatibility
+        ]
     
     todays_meetings = await db.bookings.count_documents(query)
     
