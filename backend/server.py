@@ -425,6 +425,9 @@ async def initialize_default_data():
         user_dict.update(user_obj.dict())
         await db.users.insert_one(user_dict)
     
+    # Migrate existing bookings to new meeting format
+    await migrate_bookings_to_meetings()
+    
     # Create default locations
     locations_data = [
         {"name": "Maxfield Office", "address": "Maxfield Avenue, Kingston", "description": "Main office location"},
@@ -553,6 +556,54 @@ Conference Room Booking System"""
         if not existing:
             template = NotificationTemplate(**template_data)
             await db.notification_templates.insert_one(template.dict())
+
+async def migrate_bookings_to_meetings():
+    """Migrate existing bookings to new meeting format"""
+    try:
+        # Find all bookings that need migration (have user_id but no organizer_id)
+        bookings = await db.bookings.find({"user_id": {"$exists": True}, "organizer_id": {"$exists": False}}).to_list(1000)
+        
+        for booking in bookings:
+            # Get user info for organizer details
+            user = await db.users.find_one({"id": booking["user_id"]})
+            if user:
+                # Update booking with new fields
+                update_data = {
+                    "organizer_id": booking["user_id"],
+                    "organizer_name": user.get("full_name", "Unknown User"),
+                    "invitees": booking.get("invitees", []),
+                    "notes": booking.get("notes", ""),
+                    "status": booking.get("status", MeetingStatus.CONFIRMED)
+                }
+                
+                # Remove old user_id field and add new fields
+                await db.bookings.update_one(
+                    {"_id": booking["_id"]},
+                    {
+                        "$set": update_data,
+                        "$unset": {"user_id": ""}
+                    }
+                )
+        
+        if bookings:
+            logger.info(f"Migrated {len(bookings)} bookings to new meeting format")
+    except Exception as e:
+        logger.error(f"Error migrating bookings: {str(e)}")
+
+async def convert_booking_to_meeting(booking_data):
+    """Convert old booking format to new meeting format for backward compatibility"""
+    # Handle backward compatibility for old booking format
+    if "user_id" in booking_data and "organizer_id" not in booking_data:
+        user = await db.users.find_one({"id": booking_data["user_id"]})
+        booking_data["organizer_id"] = booking_data.pop("user_id")
+        booking_data["organizer_name"] = user.get("full_name", "Unknown User") if user else "Unknown User"
+    
+    # Set defaults for new fields if missing
+    booking_data.setdefault("invitees", [])
+    booking_data.setdefault("notes", "")
+    booking_data.setdefault("status", MeetingStatus.CONFIRMED)
+    
+    return Meeting(**booking_data)
 
 # Authentication Routes
 @api_router.post("/auth/register", response_model=dict)
