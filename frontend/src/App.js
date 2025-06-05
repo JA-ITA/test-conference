@@ -157,18 +157,32 @@ const Login = () => {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const { login } = useAuth();
+  const { login, isAuthenticated } = useAuth();
+
+  // Redirect if already authenticated
+  useEffect(() => {
+    if (isAuthenticated) {
+      window.location.href = '/dashboard';
+    }
+  }, [isAuthenticated]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setLoading(true);
     setError('');
 
+    console.log('Login form submitted');
     const result = await login(email, password);
+    console.log('Login result:', result);
+    
     if (!result.success) {
       setError(result.error);
+      setLoading(false);
+    } else {
+      console.log('Login successful, redirecting...');
+      // Force a page redirect to ensure proper navigation
+      window.location.href = '/dashboard';
     }
-    setLoading(false);
   };
 
   return (
