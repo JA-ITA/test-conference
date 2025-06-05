@@ -645,10 +645,16 @@ async def register(user_data: UserCreate, background_tasks: BackgroundTasks):
 async def login(user_data: UserLogin, background_tasks: BackgroundTasks):
     # Find user
     user = await db.users.find_one({"email": user_data.email})
-    if not user or not verify_password(user_data.password, user['password']):
+    if not user:
+        logger.warning(f"Login attempt for non-existent user: {user_data.email}")
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+    
+    if not verify_password(user_data.password, user['password']):
+        logger.warning(f"Invalid password for user: {user_data.email}")
         raise HTTPException(status_code=401, detail="Invalid email or password")
     
     if not user.get('is_active', True):
+        logger.warning(f"Login attempt for inactive user: {user_data.email}")
         raise HTTPException(status_code=401, detail="Account is inactive")
     
     # Update last login
@@ -668,6 +674,8 @@ async def login(user_data: UserLogin, background_tasks: BackgroundTasks):
     # Create access token
     access_token = create_access_token(data={"sub": user['id']})
     user_obj = User(**user)
+    
+    logger.info(f"Successful login for user: {user_data.email}")
     
     return {
         "access_token": access_token,
