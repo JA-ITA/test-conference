@@ -1509,19 +1509,33 @@ async def get_recent_meetings(
 ):
     query = {}
     if current_user.role != UserRole.ADMIN:
-        query["organizer_id"] = current_user.id
+        query["$or"] = [
+            {"organizer_id": current_user.id},
+            {"user_id": current_user.id}  # For backward compatibility
+        ]
     
     meetings = await db.bookings.find(query).sort("created_at", -1).limit(limit).to_list(limit)
     
-    # Enrich with room and location data
+    # Enrich with room and location data and handle migration
+    result_meetings = []
     for meeting in meetings:
-        room = await db.rooms.find_one({"id": meeting["room_id"]})
-        if room:
-            location = await db.locations.find_one({"id": room["location_id"]})
-            meeting["room_name"] = room["name"]
-            meeting["location_name"] = location["name"] if location else "Unknown"
+        try:
+            # Convert to new format
+            converted_meeting = await convert_booking_to_meeting(meeting)
+            
+            # Enrich with room and location data
+            room = await db.rooms.find_one({"id": meeting["room_id"]})
+            if room:
+                location = await db.locations.find_one({"id": room["location_id"]})
+                meeting["room_name"] = room["name"]
+                meeting["location_name"] = location["name"] if location else "Unknown"
+            
+            result_meetings.append(converted_meeting)
+        except Exception as e:
+            logger.error(f"Error processing meeting {meeting.get('id', 'unknown')}: {str(e)}")
+            continue
     
-    return [Meeting(**meeting) for meeting in meetings]
+    return result_meetings
 
 # Background task for meeting reminders
 async def send_meeting_reminders():
