@@ -443,8 +443,8 @@ async def initialize_default_data():
         existing = await db.locations.find_one({"name": loc_data["name"]})
         if not existing:
             location = Location(**loc_data)
-            await db.locations.insert_one(location.dict())
-            logger.info(f"Created location: {location.name}")
+            result = await db.locations.insert_one(location.dict())
+            logger.info(f"Created location: {location.name} with ID: {location.id}")
             
             # Add default rooms for each location
             room_equipment = [
@@ -461,8 +461,8 @@ async def initialize_default_data():
                 equipment=room_equipment,
                 features=["Air Conditioning", "Wi-Fi", "Power Outlets"]
             )
-            await db.rooms.insert_one(room.dict())
-            logger.info(f"Created room: {room.name}")
+            room_result = await db.rooms.insert_one(room.dict())
+            logger.info(f"Created room: {room.name} with ID: {room.id}")
             
             # Add default equipment
             equipment_items = [
@@ -483,6 +483,8 @@ async def initialize_default_data():
                 await db.equipment.insert_one(equipment.dict())
             
             logger.info(f"Created {len(equipment_items)} equipment items for {location.name}")
+        else:
+            logger.info(f"Location {loc_data['name']} already exists")
 
     # Create default notification templates
     templates = [
