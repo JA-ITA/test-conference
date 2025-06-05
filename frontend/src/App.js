@@ -19,36 +19,48 @@ const AuthProvider = ({ children }) => {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (token) {
-      axios.defaults.headers.common['Authorization'] = `Bearer ${token}`;
-      // Verify token validity
-      axios.get(`${API}/auth/me`)
-        .then(response => {
+    const initializeAuth = async () => {
+      const storedToken = localStorage.getItem('token');
+      if (storedToken) {
+        setToken(storedToken);
+        axios.defaults.headers.common['Authorization'] = `Bearer ${storedToken}`;
+        try {
+          const response = await axios.get(`${API}/auth/me`);
           setUser(response.data);
-        })
-        .catch(() => {
+        } catch (error) {
+          console.error('Token validation failed:', error);
           localStorage.removeItem('token');
           setToken(null);
+          setUser(null);
           delete axios.defaults.headers.common['Authorization'];
-        })
-        .finally(() => setLoading(false));
-    } else {
+        }
+      }
       setLoading(false);
-    }
-  }, [token]);
+    };
+
+    initializeAuth();
+  }, []);
 
   const login = async (email, password) => {
     try {
+      console.log('Attempting login for:', email);
       const response = await axios.post(`${API}/auth/login`, { email, password });
+      console.log('Login response:', response.data);
+      
       const { access_token, user: userData } = response.data;
       
+      // Set token first
       localStorage.setItem('token', access_token);
-      setToken(access_token);
-      setUser(userData);
       axios.defaults.headers.common['Authorization'] = `Bearer ${access_token}`;
       
+      // Then set state
+      setToken(access_token);
+      setUser(userData);
+      
+      console.log('Login successful, user set:', userData);
       return { success: true, user: userData };
     } catch (error) {
+      console.error('Login failed:', error);
       return { 
         success: false, 
         error: error.response?.data?.detail || 'Login failed' 
