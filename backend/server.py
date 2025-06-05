@@ -443,6 +443,7 @@ async def initialize_default_data():
         if not existing:
             location = Location(**loc_data)
             await db.locations.insert_one(location.dict())
+            logger.info(f"Created location: {location.name}")
             
             # Add default rooms for each location
             room_equipment = [
@@ -460,6 +461,7 @@ async def initialize_default_data():
                 features=["Air Conditioning", "Wi-Fi", "Power Outlets"]
             )
             await db.rooms.insert_one(room.dict())
+            logger.info(f"Created room: {room.name}")
             
             # Add default equipment
             equipment_items = [
@@ -478,6 +480,8 @@ async def initialize_default_data():
                     quantity_available=eq_data["quantity_available"]
                 )
                 await db.equipment.insert_one(equipment.dict())
+            
+            logger.info(f"Created {len(equipment_items)} equipment items for {location.name}")
 
     # Create default notification templates
     templates = [
