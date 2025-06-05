@@ -1,4 +1,4 @@
-from fastapi import FastAPI, APIRouter, HTTPException, Depends, status
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, status, BackgroundTasks
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
@@ -16,6 +16,8 @@ from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 import smtplib
 import secrets
+import asyncio
+from enum import Enum
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -30,8 +32,15 @@ JWT_SECRET = os.getenv('JWT_SECRET', 'your-secret-key-for-local-network')
 JWT_ALGORITHM = 'HS256'
 JWT_EXPIRATION_HOURS = 24
 
+# Email Configuration
+SMTP_SERVER = os.getenv('SMTP_SERVER', 'smtp.gmail.com')
+SMTP_PORT = int(os.getenv('SMTP_PORT', '587'))
+SMTP_USERNAME = os.getenv('SMTP_USERNAME', '')
+SMTP_PASSWORD = os.getenv('SMTP_PASSWORD', '')
+FROM_EMAIL = os.getenv('FROM_EMAIL', 'noreply@company.com')
+
 # Create the main app without a prefix
-app = FastAPI(title="Conference Room Booking System", version="1.0.0")
+app = FastAPI(title="Conference Room Booking System", version="2.0.0")
 
 # Create a router with the /api prefix
 api_router = APIRouter(prefix="/api")
@@ -39,17 +48,45 @@ api_router = APIRouter(prefix="/api")
 # Security
 security = HTTPBearer()
 
-# Pydantic Models
-class UserRole(str):
+# Enums
+class UserRole(str, Enum):
     ADMIN = "admin"
     USER = "user"
 
+class MeetingStatus(str, Enum):
+    CONFIRMED = "confirmed"
+    CANCELLED = "cancelled"
+    RESCHEDULED = "rescheduled"
+
+class NotificationType(str, Enum):
+    MEETING_CREATED = "meeting_created"
+    MEETING_CANCELLED = "meeting_cancelled"
+    MEETING_RESCHEDULED = "meeting_rescheduled"
+    MEETING_REMINDER = "meeting_reminder"
+    MEETING_INVITATION = "meeting_invitation"
+    CUSTOM = "custom"
+
+class AuditAction(str, Enum):
+    USER_LOGIN = "user_login"
+    USER_LOGOUT = "user_logout"
+    USER_CREATED = "user_created"
+    USER_UPDATED = "user_updated"
+    USER_DELETED = "user_deleted"
+    MEETING_CREATED = "meeting_created"
+    MEETING_UPDATED = "meeting_updated"
+    MEETING_DELETED = "meeting_deleted"
+    ROOM_CREATED = "room_created"
+    ROOM_UPDATED = "room_updated"
+    ROOM_DELETED = "room_deleted"
+
+# Enhanced Pydantic Models
 class User(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     email: EmailStr
     full_name: str
-    role: str = UserRole.USER
+    role: UserRole = UserRole.USER
     is_active: bool = True
+    last_login: Optional[datetime] = None
     created_at: datetime = Field(default_factory=datetime.utcnow)
     updated_at: datetime = Field(default_factory=datetime.utcnow)
 
@@ -57,16 +94,24 @@ class UserCreate(BaseModel):
     email: EmailStr
     password: str = Field(min_length=6)
     full_name: str
-    role: str = UserRole.USER
+    role: UserRole = UserRole.USER
+
+class UserUpdate(BaseModel):
+    full_name: Optional[str] = None
+    role: Optional[UserRole] = None
+    is_active: Optional[bool] = None
+
+class PasswordChange(BaseModel):
+    current_password: str
+    new_password: str = Field(min_length=6)
+
+class AdminPasswordReset(BaseModel):
+    user_id: str
+    new_password: str = Field(min_length=6)
 
 class UserLogin(BaseModel):
     email: EmailStr
     password: str
-
-class UserUpdate(BaseModel):
-    full_name: Optional[str] = None
-    role: Optional[str] = None
-    is_active: Optional[bool] = None
 
 class PasswordReset(BaseModel):
     email: EmailStr
@@ -80,12 +125,24 @@ class Location(BaseModel):
     name: str
     address: str
     description: Optional[str] = None
+    is_active: bool = True
     created_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
 
 class LocationCreate(BaseModel):
     name: str
     address: str
     description: Optional[str] = None
+
+class LocationUpdate(BaseModel):
+    name: Optional[str] = None
+    address: Optional[str] = None
+    description: Optional[str] = None
+    is_active: Optional[bool] = None
+
+class RoomEquipment(BaseModel):
+    name: str
+    quantity: int
 
 class Room(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
@@ -93,16 +150,27 @@ class Room(BaseModel):
     location_id: str
     capacity: int
     description: Optional[str] = None
+    equipment: List[RoomEquipment] = []
     features: List[str] = []
-    is_available: bool = True
+    is_active: bool = True
     created_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
 
 class RoomCreate(BaseModel):
     name: str
     location_id: str
     capacity: int
     description: Optional[str] = None
+    equipment: List[RoomEquipment] = []
     features: List[str] = []
+
+class RoomUpdate(BaseModel):
+    name: Optional[str] = None
+    capacity: Optional[int] = None
+    description: Optional[str] = None
+    equipment: Optional[List[RoomEquipment]] = None
+    features: Optional[List[str]] = None
+    is_active: Optional[bool] = None
 
 class Equipment(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
@@ -119,6 +187,11 @@ class EquipmentCreate(BaseModel):
     quantity_available: int
     description: Optional[str] = None
 
+class Invitee(BaseModel):
+    email: EmailStr
+    name: Optional[str] = None
+    rsvp_status: Optional[str] = None  # pending, accepted, declined
+
 class CateringItem(BaseModel):
     item_type: str  # coffee_break, lunch, supper
     quantity: int
@@ -128,28 +201,74 @@ class EquipmentRequest(BaseModel):
     equipment_id: str
     quantity: int
 
-class Booking(BaseModel):
+class Meeting(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    user_id: str
-    room_id: str
+    organizer_id: str
+    organizer_name: str
     title: str
     description: Optional[str] = None
+    notes: Optional[str] = None  # Meeting agenda/notes
+    room_id: str
     start_time: datetime
     end_time: datetime
+    invitees: List[Invitee] = []
     catering_requests: List[CateringItem] = []
     equipment_requests: List[EquipmentRequest] = []
-    status: str = "confirmed"  # confirmed, cancelled, pending
+    status: MeetingStatus = MeetingStatus.CONFIRMED
     created_at: datetime = Field(default_factory=datetime.utcnow)
     updated_at: datetime = Field(default_factory=datetime.utcnow)
 
-class BookingCreate(BaseModel):
-    room_id: str
+class MeetingCreate(BaseModel):
     title: str
     description: Optional[str] = None
+    notes: Optional[str] = None
+    room_id: str
     start_time: datetime
     end_time: datetime
+    invitees: List[Invitee] = []
     catering_requests: List[CateringItem] = []
     equipment_requests: List[EquipmentRequest] = []
+
+class MeetingUpdate(BaseModel):
+    title: Optional[str] = None
+    description: Optional[str] = None
+    notes: Optional[str] = None
+    room_id: Optional[str] = None
+    start_time: Optional[datetime] = None
+    end_time: Optional[datetime] = None
+    invitees: Optional[List[Invitee]] = None
+    catering_requests: Optional[List[CateringItem]] = None
+    equipment_requests: Optional[List[EquipmentRequest]] = None
+
+class NotificationTemplate(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    type: NotificationType
+    subject: str
+    body: str
+    is_active: bool = True
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+class NotificationTemplateCreate(BaseModel):
+    type: NotificationType
+    subject: str
+    body: str
+
+class CustomNotification(BaseModel):
+    recipients: List[EmailStr]
+    subject: str
+    body: str
+
+class AuditLog(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    user_id: Optional[str] = None
+    user_email: Optional[str] = None
+    action: AuditAction
+    resource_type: Optional[str] = None  # meeting, user, room, etc.
+    resource_id: Optional[str] = None
+    details: Optional[Dict[str, Any]] = None
+    ip_address: Optional[str] = None
+    user_agent: Optional[str] = None
+    timestamp: datetime = Field(default_factory=datetime.utcnow)
 
 # Utility Functions
 def hash_password(password: str) -> str:
@@ -168,6 +287,101 @@ def create_access_token(data: dict) -> str:
 def create_reset_token() -> str:
     return secrets.token_urlsafe(32)
 
+async def log_audit_action(
+    action: AuditAction,
+    user_id: Optional[str] = None,
+    user_email: Optional[str] = None,
+    resource_type: Optional[str] = None,
+    resource_id: Optional[str] = None,
+    details: Optional[Dict[str, Any]] = None,
+    ip_address: Optional[str] = None,
+    user_agent: Optional[str] = None
+):
+    """Log an audit action to the database"""
+    audit_log = AuditLog(
+        user_id=user_id,
+        user_email=user_email,
+        action=action,
+        resource_type=resource_type,
+        resource_id=resource_id,
+        details=details,
+        ip_address=ip_address,
+        user_agent=user_agent
+    )
+    await db.audit_logs.insert_one(audit_log.dict())
+
+async def send_email(to_email: str, subject: str, body: str, is_html: bool = False):
+    """Send email notification"""
+    if not SMTP_USERNAME or not SMTP_PASSWORD:
+        print(f"Email sending disabled - would send to {to_email}: {subject}")
+        return
+    
+    try:
+        msg = MIMEMultipart('alternative')
+        msg['Subject'] = subject
+        msg['From'] = FROM_EMAIL
+        msg['To'] = to_email
+
+        if is_html:
+            part = MIMEText(body, 'html')
+        else:
+            part = MIMEText(body, 'plain')
+        
+        msg.attach(part)
+
+        server = smtplib.SMTP(SMTP_SERVER, SMTP_PORT)
+        server.starttls()
+        server.login(SMTP_USERNAME, SMTP_PASSWORD)
+        server.send_message(msg)
+        server.quit()
+        
+        print(f"Email sent successfully to {to_email}")
+    except Exception as e:
+        print(f"Failed to send email to {to_email}: {str(e)}")
+
+async def get_notification_template(notification_type: NotificationType) -> Optional[NotificationTemplate]:
+    """Get notification template by type"""
+    template = await db.notification_templates.find_one({"type": notification_type, "is_active": True})
+    if template:
+        return NotificationTemplate(**template)
+    return None
+
+async def send_meeting_notification(
+    meeting: Meeting,
+    notification_type: NotificationType,
+    recipients: List[str],
+    additional_context: Dict[str, Any] = None
+):
+    """Send meeting-related notification"""
+    template = await get_notification_template(notification_type)
+    if not template:
+        return
+
+    # Get room and location info
+    room = await db.rooms.find_one({"id": meeting.room_id})
+    location = None
+    if room:
+        location = await db.locations.find_one({"id": room["location_id"]})
+
+    context = {
+        "meeting_title": meeting.title,
+        "organizer_name": meeting.organizer_name,
+        "start_time": meeting.start_time.strftime("%Y-%m-%d %H:%M"),
+        "end_time": meeting.end_time.strftime("%Y-%m-%d %H:%M"),
+        "room_name": room["name"] if room else "Unknown Room",
+        "location_name": location["name"] if location else "Unknown Location",
+        "meeting_notes": meeting.notes or "",
+        **(additional_context or {})
+    }
+
+    # Replace placeholders in template
+    subject = template.subject.format(**context)
+    body = template.body.format(**context)
+
+    # Send to all recipients
+    for recipient in recipients:
+        await send_email(recipient, subject, body)
+
 async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
     try:
         payload = jwt.decode(credentials.credentials, JWT_SECRET, algorithms=[JWT_ALGORITHM])
@@ -178,6 +392,9 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(s
         user = await db.users.find_one({"id": user_id})
         if user is None:
             raise HTTPException(status_code=401, detail="User not found")
+        
+        if not user.get('is_active', True):
+            raise HTTPException(status_code=401, detail="Account is inactive")
         
         return User(**user)
     except jwt.ExpiredSignatureError:
@@ -190,7 +407,7 @@ async def get_admin_user(current_user: User = Depends(get_current_user)):
         raise HTTPException(status_code=403, detail="Admin access required")
     return current_user
 
-# Initialize default data
+# Initialize default data and templates
 async def initialize_default_data():
     # Create default admin user
     admin_exists = await db.users.find_one({"email": "admin@company.com"})
@@ -221,12 +438,19 @@ async def initialize_default_data():
             await db.locations.insert_one(location.dict())
             
             # Add default rooms for each location
+            room_equipment = [
+                RoomEquipment(name="Projector", quantity=1),
+                RoomEquipment(name="Whiteboard", quantity=1),
+                RoomEquipment(name="Video Conference System", quantity=1)
+            ]
+            
             room = Room(
                 name=f"{loc_data['name']} - Conference Room",
                 location_id=location.id,
                 capacity=12,
                 description="Main conference room",
-                features=["Projector", "Whiteboard", "Video Conferencing"]
+                equipment=room_equipment,
+                features=["Air Conditioning", "Wi-Fi", "Power Outlets"]
             )
             await db.rooms.insert_one(room.dict())
             
@@ -248,9 +472,91 @@ async def initialize_default_data():
                 )
                 await db.equipment.insert_one(equipment.dict())
 
+    # Create default notification templates
+    templates = [
+        {
+            "type": NotificationType.MEETING_CREATED,
+            "subject": "Meeting Confirmation: {meeting_title}",
+            "body": """Dear Team,
+
+Your meeting has been successfully booked:
+
+Meeting: {meeting_title}
+Organizer: {organizer_name}
+Date & Time: {start_time} - {end_time}
+Location: {room_name}, {location_name}
+
+Notes: {meeting_notes}
+
+Thank you for using our booking system.
+
+Best regards,
+Conference Room Booking System"""
+        },
+        {
+            "type": NotificationType.MEETING_CANCELLED,
+            "subject": "Meeting Cancelled: {meeting_title}",
+            "body": """Dear Team,
+
+The following meeting has been cancelled:
+
+Meeting: {meeting_title}
+Organizer: {organizer_name}
+Date & Time: {start_time} - {end_time}
+Location: {room_name}, {location_name}
+
+We apologize for any inconvenience.
+
+Best regards,
+Conference Room Booking System"""
+        },
+        {
+            "type": NotificationType.MEETING_RESCHEDULED,
+            "subject": "Meeting Rescheduled: {meeting_title}",
+            "body": """Dear Team,
+
+The following meeting has been rescheduled:
+
+Meeting: {meeting_title}
+Organizer: {organizer_name}
+New Date & Time: {start_time} - {end_time}
+Location: {room_name}, {location_name}
+
+Please update your calendar accordingly.
+
+Best regards,
+Conference Room Booking System"""
+        },
+        {
+            "type": NotificationType.MEETING_REMINDER,
+            "subject": "Meeting Reminder: {meeting_title}",
+            "body": """Dear Team,
+
+This is a reminder for your upcoming meeting:
+
+Meeting: {meeting_title}
+Organizer: {organizer_name}
+Date & Time: {start_time} - {end_time}
+Location: {room_name}, {location_name}
+
+Notes: {meeting_notes}
+
+See you there!
+
+Best regards,
+Conference Room Booking System"""
+        }
+    ]
+
+    for template_data in templates:
+        existing = await db.notification_templates.find_one({"type": template_data["type"]})
+        if not existing:
+            template = NotificationTemplate(**template_data)
+            await db.notification_templates.insert_one(template.dict())
+
 # Authentication Routes
 @api_router.post("/auth/register", response_model=dict)
-async def register(user_data: UserCreate):
+async def register(user_data: UserCreate, background_tasks: BackgroundTasks):
     # Check if user already exists
     existing_user = await db.users.find_one({"email": user_data.email})
     if existing_user:
@@ -265,6 +571,16 @@ async def register(user_data: UserCreate):
     
     await db.users.insert_one(user_dict)
     
+    # Log audit action
+    background_tasks.add_task(
+        log_audit_action,
+        action=AuditAction.USER_CREATED,
+        user_id=user_obj.id,
+        user_email=user_obj.email,
+        resource_type="user",
+        resource_id=user_obj.id
+    )
+    
     # Create access token
     access_token = create_access_token(data={"sub": user_obj.id})
     
@@ -275,7 +591,7 @@ async def register(user_data: UserCreate):
     }
 
 @api_router.post("/auth/login", response_model=dict)
-async def login(user_data: UserLogin):
+async def login(user_data: UserLogin, background_tasks: BackgroundTasks):
     # Find user
     user = await db.users.find_one({"email": user_data.email})
     if not user or not verify_password(user_data.password, user['password']):
@@ -283,6 +599,20 @@ async def login(user_data: UserLogin):
     
     if not user.get('is_active', True):
         raise HTTPException(status_code=401, detail="Account is inactive")
+    
+    # Update last login
+    await db.users.update_one(
+        {"id": user["id"]},
+        {"$set": {"last_login": datetime.utcnow()}}
+    )
+    
+    # Log audit action
+    background_tasks.add_task(
+        log_audit_action,
+        action=AuditAction.USER_LOGIN,
+        user_id=user["id"],
+        user_email=user["email"]
+    )
     
     # Create access token
     access_token = create_access_token(data={"sub": user['id']})
@@ -294,9 +624,82 @@ async def login(user_data: UserLogin):
         "user": user_obj
     }
 
+@api_router.post("/auth/logout")
+async def logout(current_user: User = Depends(get_current_user), background_tasks: BackgroundTasks = BackgroundTasks()):
+    # Log audit action
+    background_tasks.add_task(
+        log_audit_action,
+        action=AuditAction.USER_LOGOUT,
+        user_id=current_user.id,
+        user_email=current_user.email
+    )
+    return {"message": "Logged out successfully"}
+
 @api_router.get("/auth/me", response_model=User)
 async def get_current_user_info(current_user: User = Depends(get_current_user)):
     return current_user
+
+@api_router.post("/auth/change-password")
+async def change_password(
+    password_data: PasswordChange,
+    current_user: User = Depends(get_current_user),
+    background_tasks: BackgroundTasks = BackgroundTasks()
+):
+    # Verify current password
+    user = await db.users.find_one({"id": current_user.id})
+    if not verify_password(password_data.current_password, user['password']):
+        raise HTTPException(status_code=400, detail="Current password is incorrect")
+    
+    # Update password
+    hashed_password = hash_password(password_data.new_password)
+    await db.users.update_one(
+        {"id": current_user.id},
+        {"$set": {"password": hashed_password, "updated_at": datetime.utcnow()}}
+    )
+    
+    # Log audit action
+    background_tasks.add_task(
+        log_audit_action,
+        action=AuditAction.USER_UPDATED,
+        user_id=current_user.id,
+        user_email=current_user.email,
+        resource_type="user",
+        resource_id=current_user.id,
+        details={"action": "password_changed"}
+    )
+    
+    return {"message": "Password changed successfully"}
+
+@api_router.post("/auth/admin-reset-password")
+async def admin_reset_password(
+    reset_data: AdminPasswordReset,
+    current_user: User = Depends(get_admin_user),
+    background_tasks: BackgroundTasks = BackgroundTasks()
+):
+    # Find target user
+    target_user = await db.users.find_one({"id": reset_data.user_id})
+    if not target_user:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    # Update password
+    hashed_password = hash_password(reset_data.new_password)
+    await db.users.update_one(
+        {"id": reset_data.user_id},
+        {"$set": {"password": hashed_password, "updated_at": datetime.utcnow()}}
+    )
+    
+    # Log audit action
+    background_tasks.add_task(
+        log_audit_action,
+        action=AuditAction.USER_UPDATED,
+        user_id=current_user.id,
+        user_email=current_user.email,
+        resource_type="user",
+        resource_id=reset_data.user_id,
+        details={"action": "admin_password_reset", "target_user": target_user["email"]}
+    )
+    
+    return {"message": "Password reset successfully"}
 
 @api_router.post("/auth/password-reset")
 async def request_password_reset(reset_data: PasswordReset):
@@ -316,9 +719,15 @@ async def request_password_reset(reset_data: PasswordReset):
         "expires_at": datetime.utcnow() + timedelta(hours=1)
     })
     
-    # In a real application, you would send an email here
-    # For local network, we'll just return the token (for testing)
-    return {"message": "Reset token generated", "token": reset_token}
+    # Send reset email (in production, you would send an actual email)
+    reset_link = f"http://localhost:3000/reset-password?token={reset_token}"
+    await send_email(
+        reset_data.email,
+        "Password Reset Request",
+        f"Click here to reset your password: {reset_link}"
+    )
+    
+    return {"message": "Reset link sent to your email"}
 
 @api_router.post("/auth/password-reset-confirm")
 async def confirm_password_reset(reset_data: PasswordResetConfirm):
@@ -343,14 +752,33 @@ async def confirm_password_reset(reset_data: PasswordResetConfirm):
     
     return {"message": "Password reset successfully"}
 
-# User Management Routes
+# Enhanced User Management Routes
 @api_router.get("/users", response_model=List[User])
-async def get_users(current_user: User = Depends(get_admin_user)):
-    users = await db.users.find().to_list(1000)
+async def get_users(
+    page: int = 1,
+    limit: int = 50,
+    search: Optional[str] = None,
+    current_user: User = Depends(get_admin_user)
+):
+    skip = (page - 1) * limit
+    query = {}
+    
+    if search:
+        query["$or"] = [
+            {"full_name": {"$regex": search, "$options": "i"}},
+            {"email": {"$regex": search, "$options": "i"}}
+        ]
+    
+    users = await db.users.find(query).skip(skip).limit(limit).to_list(limit)
     return [User(**user) for user in users]
 
 @api_router.put("/users/{user_id}", response_model=User)
-async def update_user(user_id: str, user_update: UserUpdate, current_user: User = Depends(get_admin_user)):
+async def update_user(
+    user_id: str,
+    user_update: UserUpdate,
+    current_user: User = Depends(get_admin_user),
+    background_tasks: BackgroundTasks = BackgroundTasks()
+):
     update_data = {k: v for k, v in user_update.dict().items() if v is not None}
     update_data["updated_at"] = datetime.utcnow()
     
@@ -359,30 +787,88 @@ async def update_user(user_id: str, user_update: UserUpdate, current_user: User 
         raise HTTPException(status_code=404, detail="User not found")
     
     updated_user = await db.users.find_one({"id": user_id})
+    
+    # Log audit action
+    background_tasks.add_task(
+        log_audit_action,
+        action=AuditAction.USER_UPDATED,
+        user_id=current_user.id,
+        user_email=current_user.email,
+        resource_type="user",
+        resource_id=user_id,
+        details={"updated_fields": list(update_data.keys())}
+    )
+    
     return User(**updated_user)
 
 @api_router.delete("/users/{user_id}")
-async def delete_user(user_id: str, current_user: User = Depends(get_admin_user)):
+async def delete_user(
+    user_id: str,
+    current_user: User = Depends(get_admin_user),
+    background_tasks: BackgroundTasks = BackgroundTasks()
+):
+    # Get user info for audit log
+    target_user = await db.users.find_one({"id": user_id})
+    if not target_user:
+        raise HTTPException(status_code=404, detail="User not found")
+    
     result = await db.users.delete_one({"id": user_id})
     if result.deleted_count == 0:
         raise HTTPException(status_code=404, detail="User not found")
+    
+    # Log audit action
+    background_tasks.add_task(
+        log_audit_action,
+        action=AuditAction.USER_DELETED,
+        user_id=current_user.id,
+        user_email=current_user.email,
+        resource_type="user",
+        resource_id=user_id,
+        details={"deleted_user": target_user["email"]}
+    )
+    
     return {"message": "User deleted successfully"}
 
-# Location Management Routes
+# Enhanced Location Management Routes
 @api_router.get("/locations", response_model=List[Location])
-async def get_locations(current_user: User = Depends(get_current_user)):
-    locations = await db.locations.find().to_list(1000)
+async def get_locations(
+    include_inactive: bool = False,
+    current_user: User = Depends(get_current_user)
+):
+    query = {} if include_inactive else {"is_active": True}
+    locations = await db.locations.find(query).to_list(1000)
     return [Location(**location) for location in locations]
 
 @api_router.post("/locations", response_model=Location)
-async def create_location(location_data: LocationCreate, current_user: User = Depends(get_admin_user)):
+async def create_location(
+    location_data: LocationCreate,
+    current_user: User = Depends(get_admin_user),
+    background_tasks: BackgroundTasks = BackgroundTasks()
+):
     location = Location(**location_data.dict())
     await db.locations.insert_one(location.dict())
+    
+    # Log audit action
+    background_tasks.add_task(
+        log_audit_action,
+        action=AuditAction.ROOM_CREATED,
+        user_id=current_user.id,
+        user_email=current_user.email,
+        resource_type="location",
+        resource_id=location.id,
+        details={"location_name": location.name}
+    )
+    
     return location
 
 @api_router.put("/locations/{location_id}", response_model=Location)
-async def update_location(location_id: str, location_data: LocationCreate, current_user: User = Depends(get_admin_user)):
-    update_data = location_data.dict()
+async def update_location(
+    location_id: str,
+    location_data: LocationUpdate,
+    current_user: User = Depends(get_admin_user),
+    background_tasks: BackgroundTasks = BackgroundTasks()
+):
+    update_data = {k: v for k, v in location_data.dict().items() if v is not None}
     update_data["updated_at"] = datetime.utcnow()
     
     result = await db.locations.update_one({"id": location_id}, {"$set": update_data})
@@ -390,29 +876,159 @@ async def update_location(location_id: str, location_data: LocationCreate, curre
         raise HTTPException(status_code=404, detail="Location not found")
     
     updated_location = await db.locations.find_one({"id": location_id})
+    
+    # Log audit action
+    background_tasks.add_task(
+        log_audit_action,
+        action=AuditAction.ROOM_UPDATED,
+        user_id=current_user.id,
+        user_email=current_user.email,
+        resource_type="location",
+        resource_id=location_id,
+        details={"updated_fields": list(update_data.keys())}
+    )
+    
     return Location(**updated_location)
 
 @api_router.delete("/locations/{location_id}")
-async def delete_location(location_id: str, current_user: User = Depends(get_admin_user)):
+async def delete_location(
+    location_id: str,
+    current_user: User = Depends(get_admin_user),
+    background_tasks: BackgroundTasks = BackgroundTasks()
+):
+    # Check if location has active rooms
+    active_rooms = await db.rooms.count_documents({"location_id": location_id, "is_active": True})
+    if active_rooms > 0:
+        raise HTTPException(status_code=400, detail="Cannot delete location with active rooms")
+    
     result = await db.locations.delete_one({"id": location_id})
     if result.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Location not found")
+    
+    # Log audit action
+    background_tasks.add_task(
+        log_audit_action,
+        action=AuditAction.ROOM_DELETED,
+        user_id=current_user.id,
+        user_email=current_user.email,
+        resource_type="location",
+        resource_id=location_id
+    )
+    
     return {"message": "Location deleted successfully"}
 
-# Room Management Routes
+# Enhanced Room Management Routes
 @api_router.get("/rooms", response_model=List[Room])
-async def get_rooms(location_id: Optional[str] = None, current_user: User = Depends(get_current_user)):
-    query = {"location_id": location_id} if location_id else {}
+async def get_rooms(
+    location_id: Optional[str] = None,
+    include_inactive: bool = False,
+    current_user: User = Depends(get_current_user)
+):
+    query = {}
+    if location_id:
+        query["location_id"] = location_id
+    if not include_inactive:
+        query["is_active"] = True
+    
     rooms = await db.rooms.find(query).to_list(1000)
     return [Room(**room) for room in rooms]
 
+@api_router.get("/rooms/{room_id}", response_model=Room)
+async def get_room(room_id: str, current_user: User = Depends(get_current_user)):
+    room = await db.rooms.find_one({"id": room_id})
+    if not room:
+        raise HTTPException(status_code=404, detail="Room not found")
+    return Room(**room)
+
 @api_router.post("/rooms", response_model=Room)
-async def create_room(room_data: RoomCreate, current_user: User = Depends(get_admin_user)):
+async def create_room(
+    room_data: RoomCreate,
+    current_user: User = Depends(get_admin_user),
+    background_tasks: BackgroundTasks = BackgroundTasks()
+):
+    # Verify location exists
+    location = await db.locations.find_one({"id": room_data.location_id})
+    if not location:
+        raise HTTPException(status_code=404, detail="Location not found")
+    
     room = Room(**room_data.dict())
     await db.rooms.insert_one(room.dict())
+    
+    # Log audit action
+    background_tasks.add_task(
+        log_audit_action,
+        action=AuditAction.ROOM_CREATED,
+        user_id=current_user.id,
+        user_email=current_user.email,
+        resource_type="room",
+        resource_id=room.id,
+        details={"room_name": room.name, "location_id": room.location_id}
+    )
+    
     return room
 
-# Equipment Management Routes
+@api_router.put("/rooms/{room_id}", response_model=Room)
+async def update_room(
+    room_id: str,
+    room_data: RoomUpdate,
+    current_user: User = Depends(get_admin_user),
+    background_tasks: BackgroundTasks = BackgroundTasks()
+):
+    update_data = {k: v for k, v in room_data.dict().items() if v is not None}
+    update_data["updated_at"] = datetime.utcnow()
+    
+    result = await db.rooms.update_one({"id": room_id}, {"$set": update_data})
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Room not found")
+    
+    updated_room = await db.rooms.find_one({"id": room_id})
+    
+    # Log audit action
+    background_tasks.add_task(
+        log_audit_action,
+        action=AuditAction.ROOM_UPDATED,
+        user_id=current_user.id,
+        user_email=current_user.email,
+        resource_type="room",
+        resource_id=room_id,
+        details={"updated_fields": list(update_data.keys())}
+    )
+    
+    return Room(**updated_room)
+
+@api_router.delete("/rooms/{room_id}")
+async def delete_room(
+    room_id: str,
+    current_user: User = Depends(get_admin_user),
+    background_tasks: BackgroundTasks = BackgroundTasks()
+):
+    # Check if room has future bookings
+    future_bookings = await db.bookings.count_documents({
+        "room_id": room_id,
+        "start_time": {"$gt": datetime.utcnow()},
+        "status": MeetingStatus.CONFIRMED
+    })
+    
+    if future_bookings > 0:
+        raise HTTPException(status_code=400, detail="Cannot delete room with future bookings")
+    
+    result = await db.rooms.delete_one({"id": room_id})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Room not found")
+    
+    # Log audit action
+    background_tasks.add_task(
+        log_audit_action,
+        action=AuditAction.ROOM_DELETED,
+        user_id=current_user.id,
+        user_email=current_user.email,
+        resource_type="room",
+        resource_id=room_id
+    )
+    
+    return {"message": "Room deleted successfully"}
+
+# Equipment Management Routes (existing functionality)
 @api_router.get("/equipment", response_model=List[Equipment])
 async def get_equipment(location_id: Optional[str] = None, current_user: User = Depends(get_current_user)):
     query = {"location_id": location_id} if location_id else {}
@@ -425,17 +1041,26 @@ async def create_equipment(equipment_data: EquipmentCreate, current_user: User =
     await db.equipment.insert_one(equipment.dict())
     return equipment
 
-# Booking Management Routes
-@api_router.get("/bookings", response_model=List[Booking])
-async def get_bookings(
+# Enhanced Meeting/Booking Management Routes
+@api_router.get("/meetings", response_model=List[Meeting])
+async def get_meetings(
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
     room_id: Optional[str] = None,
+    organizer_id: Optional[str] = None,
+    search: Optional[str] = None,
+    page: int = 1,
+    limit: int = 50,
     current_user: User = Depends(get_current_user)
 ):
+    skip = (page - 1) * limit
     query = {}
+    
+    # Non-admin users can only see their own meetings
     if current_user.role != UserRole.ADMIN:
-        query["user_id"] = current_user.id
+        query["organizer_id"] = current_user.id
+    elif organizer_id:
+        query["organizer_id"] = organizer_id
     
     if room_id:
         query["room_id"] = room_id
@@ -446,50 +1071,42 @@ async def get_bookings(
             "$lte": datetime.fromisoformat(end_date)
         }
     
-    bookings = await db.bookings.find(query).to_list(1000)
-    return [Booking(**booking) for booking in bookings]
-
-@api_router.post("/bookings", response_model=Booking)
-async def create_booking(booking_data: BookingCreate, current_user: User = Depends(get_current_user)):
-    # Check for conflicts
-    conflicts = await db.bookings.find({
-        "room_id": booking_data.room_id,
-        "status": "confirmed",
-        "$or": [
-            {
-                "start_time": {"$lt": booking_data.end_time},
-                "end_time": {"$gt": booking_data.start_time}
-            }
+    if search:
+        query["$or"] = [
+            {"title": {"$regex": search, "$options": "i"}},
+            {"organizer_name": {"$regex": search, "$options": "i"}},
+            {"description": {"$regex": search, "$options": "i"}}
         ]
-    }).to_list(1000)
     
-    if conflicts:
-        raise HTTPException(status_code=400, detail="Room is already booked for this time period")
-    
-    booking = Booking(**booking_data.dict(), user_id=current_user.id)
-    await db.bookings.insert_one(booking.dict())
-    return booking
+    meetings = await db.bookings.find(query).skip(skip).limit(limit).to_list(limit)
+    return [Meeting(**meeting) for meeting in meetings]
 
-@api_router.put("/bookings/{booking_id}", response_model=Booking)
-async def update_booking(booking_id: str, booking_data: BookingCreate, current_user: User = Depends(get_current_user)):
-    # Find existing booking
-    existing_booking = await db.bookings.find_one({"id": booking_id})
-    if not existing_booking:
-        raise HTTPException(status_code=404, detail="Booking not found")
+@api_router.get("/meetings/{meeting_id}", response_model=Meeting)
+async def get_meeting(meeting_id: str, current_user: User = Depends(get_current_user)):
+    meeting = await db.bookings.find_one({"id": meeting_id})
+    if not meeting:
+        raise HTTPException(status_code=404, detail="Meeting not found")
     
     # Check permissions
-    if current_user.role != UserRole.ADMIN and existing_booking["user_id"] != current_user.id:
+    if current_user.role != UserRole.ADMIN and meeting["organizer_id"] != current_user.id:
         raise HTTPException(status_code=403, detail="Permission denied")
     
-    # Check for conflicts (excluding current booking)
+    return Meeting(**meeting)
+
+@api_router.post("/meetings", response_model=Meeting)
+async def create_meeting(
+    meeting_data: MeetingCreate,
+    current_user: User = Depends(get_current_user),
+    background_tasks: BackgroundTasks = BackgroundTasks()
+):
+    # Check for conflicts
     conflicts = await db.bookings.find({
-        "room_id": booking_data.room_id,
-        "status": "confirmed",
-        "id": {"$ne": booking_id},
+        "room_id": meeting_data.room_id,
+        "status": MeetingStatus.CONFIRMED,
         "$or": [
             {
-                "start_time": {"$lt": booking_data.end_time},
-                "end_time": {"$gt": booking_data.start_time}
+                "start_time": {"$lt": meeting_data.end_time},
+                "end_time": {"$gt": meeting_data.start_time}
             }
         ]
     }).to_list(1000)
@@ -497,63 +1114,376 @@ async def update_booking(booking_id: str, booking_data: BookingCreate, current_u
     if conflicts:
         raise HTTPException(status_code=400, detail="Room is already booked for this time period")
     
-    update_data = booking_data.dict()
-    update_data["updated_at"] = datetime.utcnow()
+    # Create meeting
+    meeting = Meeting(
+        **meeting_data.dict(),
+        organizer_id=current_user.id,
+        organizer_name=current_user.full_name
+    )
+    await db.bookings.insert_one(meeting.dict())
     
-    await db.bookings.update_one({"id": booking_id}, {"$set": update_data})
-    updated_booking = await db.bookings.find_one({"id": booking_id})
-    return Booking(**updated_booking)
+    # Log audit action
+    background_tasks.add_task(
+        log_audit_action,
+        action=AuditAction.MEETING_CREATED,
+        user_id=current_user.id,
+        user_email=current_user.email,
+        resource_type="meeting",
+        resource_id=meeting.id,
+        details={"meeting_title": meeting.title, "room_id": meeting.room_id}
+    )
+    
+    # Send notifications
+    recipients = [current_user.email] + [invitee.email for invitee in meeting.invitees]
+    background_tasks.add_task(
+        send_meeting_notification,
+        meeting,
+        NotificationType.MEETING_CREATED,
+        recipients
+    )
+    
+    return meeting
 
-@api_router.delete("/bookings/{booking_id}")
-async def cancel_booking(booking_id: str, current_user: User = Depends(get_current_user)):
-    existing_booking = await db.bookings.find_one({"id": booking_id})
-    if not existing_booking:
-        raise HTTPException(status_code=404, detail="Booking not found")
+@api_router.put("/meetings/{meeting_id}", response_model=Meeting)
+async def update_meeting(
+    meeting_id: str,
+    meeting_data: MeetingUpdate,
+    current_user: User = Depends(get_current_user),
+    background_tasks: BackgroundTasks = BackgroundTasks()
+):
+    # Find existing meeting
+    existing_meeting = await db.bookings.find_one({"id": meeting_id})
+    if not existing_meeting:
+        raise HTTPException(status_code=404, detail="Meeting not found")
     
     # Check permissions
-    if current_user.role != UserRole.ADMIN and existing_booking["user_id"] != current_user.id:
+    if current_user.role != UserRole.ADMIN and existing_meeting["organizer_id"] != current_user.id:
+        raise HTTPException(status_code=403, detail="Permission denied")
+    
+    # Check for conflicts if room or time is being changed
+    update_data = {k: v for k, v in meeting_data.dict().items() if v is not None}
+    
+    if "room_id" in update_data or "start_time" in update_data or "end_time" in update_data:
+        room_id = update_data.get("room_id", existing_meeting["room_id"])
+        start_time = update_data.get("start_time", existing_meeting["start_time"])
+        end_time = update_data.get("end_time", existing_meeting["end_time"])
+        
+        conflicts = await db.bookings.find({
+            "room_id": room_id,
+            "status": MeetingStatus.CONFIRMED,
+            "id": {"$ne": meeting_id},
+            "$or": [
+                {
+                    "start_time": {"$lt": end_time},
+                    "end_time": {"$gt": start_time}
+                }
+            ]
+        }).to_list(1000)
+        
+        if conflicts:
+            raise HTTPException(status_code=400, detail="Room is already booked for this time period")
+    
+    update_data["updated_at"] = datetime.utcnow()
+    
+    # Check if this is a reschedule
+    is_rescheduled = "start_time" in update_data or "end_time" in update_data or "room_id" in update_data
+    
+    await db.bookings.update_one({"id": meeting_id}, {"$set": update_data})
+    updated_meeting = await db.bookings.find_one({"id": meeting_id})
+    meeting_obj = Meeting(**updated_meeting)
+    
+    # Log audit action
+    background_tasks.add_task(
+        log_audit_action,
+        action=AuditAction.MEETING_UPDATED,
+        user_id=current_user.id,
+        user_email=current_user.email,
+        resource_type="meeting",
+        resource_id=meeting_id,
+        details={"updated_fields": list(update_data.keys()), "rescheduled": is_rescheduled}
+    )
+    
+    # Send notifications
+    if is_rescheduled:
+        recipients = [current_user.email] + [invitee.email for invitee in meeting_obj.invitees]
+        background_tasks.add_task(
+            send_meeting_notification,
+            meeting_obj,
+            NotificationType.MEETING_RESCHEDULED,
+            recipients
+        )
+    
+    return meeting_obj
+
+@api_router.delete("/meetings/{meeting_id}")
+async def cancel_meeting(
+    meeting_id: str,
+    current_user: User = Depends(get_current_user),
+    background_tasks: BackgroundTasks = BackgroundTasks()
+):
+    existing_meeting = await db.bookings.find_one({"id": meeting_id})
+    if not existing_meeting:
+        raise HTTPException(status_code=404, detail="Meeting not found")
+    
+    # Check permissions
+    if current_user.role != UserRole.ADMIN and existing_meeting["organizer_id"] != current_user.id:
         raise HTTPException(status_code=403, detail="Permission denied")
     
     await db.bookings.update_one(
-        {"id": booking_id},
-        {"$set": {"status": "cancelled", "updated_at": datetime.utcnow()}}
+        {"id": meeting_id},
+        {"$set": {"status": MeetingStatus.CANCELLED, "updated_at": datetime.utcnow()}}
     )
-    return {"message": "Booking cancelled successfully"}
+    
+    # Get updated meeting for notifications
+    updated_meeting = await db.bookings.find_one({"id": meeting_id})
+    meeting_obj = Meeting(**updated_meeting)
+    
+    # Log audit action
+    background_tasks.add_task(
+        log_audit_action,
+        action=AuditAction.MEETING_DELETED,
+        user_id=current_user.id,
+        user_email=current_user.email,
+        resource_type="meeting",
+        resource_id=meeting_id,
+        details={"meeting_title": meeting_obj.title}
+    )
+    
+    # Send cancellation notifications
+    recipients = [current_user.email] + [invitee.email for invitee in meeting_obj.invitees]
+    background_tasks.add_task(
+        send_meeting_notification,
+        meeting_obj,
+        NotificationType.MEETING_CANCELLED,
+        recipients
+    )
+    
+    return {"message": "Meeting cancelled successfully"}
 
-# Dashboard Routes
+# Room Availability Route
+@api_router.get("/rooms/{room_id}/availability")
+async def check_room_availability(
+    room_id: str,
+    start_date: str,
+    end_date: str,
+    current_user: User = Depends(get_current_user)
+):
+    """Check room availability for a given date range"""
+    start_dt = datetime.fromisoformat(start_date)
+    end_dt = datetime.fromisoformat(end_date)
+    
+    # Get existing bookings for the room in the date range
+    bookings = await db.bookings.find({
+        "room_id": room_id,
+        "status": MeetingStatus.CONFIRMED,
+        "start_time": {"$lt": end_dt},
+        "end_time": {"$gt": start_dt}
+    }).to_list(1000)
+    
+    return {
+        "room_id": room_id,
+        "date_range": {"start": start_date, "end": end_date},
+        "is_available": len(bookings) == 0,
+        "conflicts": [
+            {
+                "meeting_id": booking["id"],
+                "title": booking["title"],
+                "start_time": booking["start_time"].isoformat(),
+                "end_time": booking["end_time"].isoformat(),
+                "organizer": booking["organizer_name"]
+            }
+            for booking in bookings
+        ]
+    }
+
+# Notification Management Routes
+@api_router.get("/notification-templates", response_model=List[NotificationTemplate])
+async def get_notification_templates(current_user: User = Depends(get_admin_user)):
+    templates = await db.notification_templates.find().to_list(1000)
+    return [NotificationTemplate(**template) for template in templates]
+
+@api_router.put("/notification-templates/{template_id}", response_model=NotificationTemplate)
+async def update_notification_template(
+    template_id: str,
+    template_data: NotificationTemplateCreate,
+    current_user: User = Depends(get_admin_user)
+):
+    update_data = template_data.dict()
+    result = await db.notification_templates.update_one({"id": template_id}, {"$set": update_data})
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Template not found")
+    
+    updated_template = await db.notification_templates.find_one({"id": template_id})
+    return NotificationTemplate(**updated_template)
+
+@api_router.post("/notifications/send-custom")
+async def send_custom_notification(
+    notification: CustomNotification,
+    current_user: User = Depends(get_admin_user),
+    background_tasks: BackgroundTasks = BackgroundTasks()
+):
+    """Send custom notification to specified recipients"""
+    for recipient in notification.recipients:
+        background_tasks.add_task(
+            send_email,
+            recipient,
+            notification.subject,
+            notification.body
+        )
+    
+    # Log audit action
+    background_tasks.add_task(
+        log_audit_action,
+        action=AuditAction.USER_UPDATED,  # Using generic action for custom notifications
+        user_id=current_user.id,
+        user_email=current_user.email,
+        resource_type="notification",
+        details={
+            "action": "custom_notification_sent",
+            "recipients": notification.recipients,
+            "subject": notification.subject
+        }
+    )
+    
+    return {"message": f"Notification sent to {len(notification.recipients)} recipients"}
+
+# Audit Log Routes
+@api_router.get("/audit-logs")
+async def get_audit_logs(
+    page: int = 1,
+    limit: int = 50,
+    action: Optional[AuditAction] = None,
+    user_id: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    current_user: User = Depends(get_admin_user)
+):
+    skip = (page - 1) * limit
+    query = {}
+    
+    if action:
+        query["action"] = action
+    if user_id:
+        query["user_id"] = user_id
+    if start_date and end_date:
+        query["timestamp"] = {
+            "$gte": datetime.fromisoformat(start_date),
+            "$lte": datetime.fromisoformat(end_date)
+        }
+    
+    logs = await db.audit_logs.find(query).sort("timestamp", -1).skip(skip).limit(limit).to_list(limit)
+    total = await db.audit_logs.count_documents(query)
+    
+    return {
+        "logs": [AuditLog(**log) for log in logs],
+        "total": total,
+        "page": page,
+        "pages": (total + limit - 1) // limit
+    }
+
+# Dashboard Routes (enhanced)
 @api_router.get("/dashboard/stats")
 async def get_dashboard_stats(current_user: User = Depends(get_current_user)):
-    total_locations = await db.locations.count_documents({})
-    total_rooms = await db.rooms.count_documents({})
-    total_bookings = await db.bookings.count_documents({})
-    active_bookings = await db.bookings.count_documents({
+    # Basic stats
+    total_locations = await db.locations.count_documents({"is_active": True})
+    total_rooms = await db.rooms.count_documents({"is_active": True})
+    
+    # Meeting stats based on user role
+    if current_user.role == UserRole.ADMIN:
+        total_meetings = await db.bookings.count_documents({})
+        total_users = await db.users.count_documents({"is_active": True})
+        pending_meetings = await db.bookings.count_documents({"status": MeetingStatus.CONFIRMED})
+    else:
+        total_meetings = await db.bookings.count_documents({"organizer_id": current_user.id})
+        total_users = None
+        pending_meetings = await db.bookings.count_documents({
+            "organizer_id": current_user.id,
+            "status": MeetingStatus.CONFIRMED
+        })
+    
+    # Active meetings (currently happening)
+    active_meetings = await db.bookings.count_documents({
         "start_time": {"$lte": datetime.utcnow()},
         "end_time": {"$gte": datetime.utcnow()},
-        "status": "confirmed"
+        "status": MeetingStatus.CONFIRMED
     })
     
-    if current_user.role == UserRole.ADMIN:
-        total_users = await db.users.count_documents({})
-    else:
-        total_users = None
-        total_bookings = await db.bookings.count_documents({"user_id": current_user.id})
+    # Upcoming meetings today
+    today_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+    today_end = today_start + timedelta(days=1)
+    
+    query = {
+        "start_time": {"$gte": today_start, "$lt": today_end},
+        "status": MeetingStatus.CONFIRMED
+    }
+    if current_user.role != UserRole.ADMIN:
+        query["organizer_id"] = current_user.id
+    
+    todays_meetings = await db.bookings.count_documents(query)
     
     return {
         "total_locations": total_locations,
         "total_rooms": total_rooms,
-        "total_bookings": total_bookings,
-        "active_bookings": active_bookings,
+        "total_meetings": total_meetings,
+        "active_meetings": active_meetings,
+        "todays_meetings": todays_meetings,
+        "pending_meetings": pending_meetings,
         "total_users": total_users
     }
 
-# Add your routes to the router instead of directly to app
+@api_router.get("/dashboard/recent-meetings")
+async def get_recent_meetings(
+    limit: int = 10,
+    current_user: User = Depends(get_current_user)
+):
+    query = {}
+    if current_user.role != UserRole.ADMIN:
+        query["organizer_id"] = current_user.id
+    
+    meetings = await db.bookings.find(query).sort("created_at", -1).limit(limit).to_list(limit)
+    
+    # Enrich with room and location data
+    for meeting in meetings:
+        room = await db.rooms.find_one({"id": meeting["room_id"]})
+        if room:
+            location = await db.locations.find_one({"id": room["location_id"]})
+            meeting["room_name"] = room["name"]
+            meeting["location_name"] = location["name"] if location else "Unknown"
+    
+    return [Meeting(**meeting) for meeting in meetings]
+
+# Background task for meeting reminders
+async def send_meeting_reminders():
+    """Send reminders for upcoming meetings"""
+    # Send reminders 1 hour before meeting
+    reminder_time = datetime.utcnow() + timedelta(hours=1)
+    
+    # Find meetings starting in approximately 1 hour
+    meetings = await db.bookings.find({
+        "start_time": {
+            "$gte": reminder_time - timedelta(minutes=5),
+            "$lte": reminder_time + timedelta(minutes=5)
+        },
+        "status": MeetingStatus.CONFIRMED
+    }).to_list(1000)
+    
+    for meeting_data in meetings:
+        meeting = Meeting(**meeting_data)
+        recipients = [meeting.organizer_name] + [invitee.email for invitee in meeting.invitees]
+        await send_meeting_notification(
+            meeting,
+            NotificationType.MEETING_REMINDER,
+            recipients
+        )
+
+# Root route
 @api_router.get("/")
 async def root():
-    return {"message": "Conference Room Booking System API", "status": "running"}
+    return {"message": "Conference Room Booking System API v2.0", "status": "running"}
 
 @app.get("/")
 async def app_root():
-    return {"message": "Conference Room Booking System", "docs": "/docs"}
+    return {"message": "Conference Room Booking System v2.0", "docs": "/docs"}
 
 # Include the router in the main app
 app.include_router(api_router)
@@ -576,7 +1506,7 @@ logger = logging.getLogger(__name__)
 @app.on_event("startup")
 async def startup_event():
     await initialize_default_data()
-    logger.info("Conference Room Booking System started successfully")
+    logger.info("Enhanced Conference Room Booking System v2.0 started successfully")
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
