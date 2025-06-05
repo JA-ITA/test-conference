@@ -4,7 +4,7 @@ import sys
 from datetime import datetime, timedelta
 import json
 
-class ConferenceRoomBookingTester:
+class EnhancedConferenceRoomBookingTester:
     def __init__(self, base_url="https://8d2f0b3a-a390-4db6-a180-2d4ee91a53ed.preview.emergentagent.com/api"):
         self.base_url = base_url
         self.token = None
@@ -14,7 +14,9 @@ class ConferenceRoomBookingTester:
         self.locations = []
         self.rooms = []
         self.equipment = []
-        self.booking_id = None
+        self.meeting_id = None
+        self.user_id = None
+        self.audit_logs = []
 
     def run_test(self, name, method, endpoint, expected_status, data=None, params=None):
         """Run a single API test"""
@@ -93,6 +95,18 @@ class ConferenceRoomBookingTester:
             print(f"Dashboard Stats: {json.dumps(response, indent=2)}")
         return success
 
+    def test_get_recent_meetings(self):
+        """Test getting recent meetings for dashboard"""
+        success, response = self.run_test(
+            "Get Recent Meetings",
+            "GET",
+            "dashboard/recent-meetings",
+            200
+        )
+        if success:
+            print(f"Found {len(response)} recent meetings")
+        return success
+
     def test_get_locations(self):
         """Test getting locations"""
         success, response = self.run_test(
@@ -132,8 +146,8 @@ class ConferenceRoomBookingTester:
             print(f"Found {len(response)} equipment items")
         return success
 
-    def test_create_booking(self):
-        """Test creating a booking"""
+    def test_create_meeting(self):
+        """Test creating a meeting with enhanced features"""
         if not self.rooms:
             print("❌ No rooms available to book")
             return False
@@ -147,58 +161,138 @@ class ConferenceRoomBookingTester:
                 {"equipment_id": self.equipment[0]["id"], "quantity": 1}
             ]
         
-        # Create booking data
+        # Create meeting data with enhanced features
         start_time = datetime.now() + timedelta(days=1)
         end_time = start_time + timedelta(hours=2)
         
-        booking_data = {
+        meeting_data = {
+            "title": "Enhanced Test Meeting",
+            "description": "This is a test meeting created by automated tests",
+            "notes": "Meeting agenda: 1. Introduction 2. Discussion 3. Action Items",
             "room_id": room["id"],
-            "title": "Test Booking",
-            "description": "This is a test booking created by automated tests",
             "start_time": start_time.isoformat(),
             "end_time": end_time.isoformat(),
+            "invitees": [
+                {"email": "test1@example.com", "name": "Test User 1"},
+                {"email": "test2@example.com", "name": "Test User 2"}
+            ],
             "catering_requests": [
-                {"item_type": "coffee_break", "quantity": 5, "notes": "Test catering"}
+                {"item_type": "coffee_break", "quantity": 5, "notes": "Include vegan options"},
+                {"item_type": "lunch", "quantity": 10, "notes": "Vegetarian options required"}
             ],
             "equipment_requests": equipment_requests
         }
         
         success, response = self.run_test(
-            "Create Booking",
+            "Create Enhanced Meeting",
             "POST",
-            "bookings",
-            200,
-            data=booking_data
+            "meetings",
+            201,
+            data=meeting_data
         )
         
         if success and "id" in response:
-            self.booking_id = response["id"]
-            print(f"Created booking with ID: {self.booking_id}")
+            self.meeting_id = response["id"]
+            print(f"Created meeting with ID: {self.meeting_id}")
             return True
         return False
 
-    def test_get_bookings(self):
-        """Test getting bookings"""
+    def test_get_meetings(self):
+        """Test getting meetings with filtering"""
         success, response = self.run_test(
-            "Get Bookings",
+            "Get All Meetings",
             "GET",
-            "bookings",
+            "meetings",
             200
         )
         if success:
-            print(f"Found {len(response)} bookings")
+            print(f"Found {len(response)} meetings")
+        
+        # Test with search parameter
+        success, response = self.run_test(
+            "Get Meetings with Search",
+            "GET",
+            "meetings",
+            200,
+            params={"search": "Test"}
+        )
+        if success:
+            print(f"Found {len(response)} meetings matching search term")
+        
         return success
 
-    def test_cancel_booking(self):
-        """Test cancelling a booking"""
-        if not self.booking_id:
-            print("❌ No booking to cancel")
+    def test_get_meeting_by_id(self):
+        """Test getting a specific meeting"""
+        if not self.meeting_id:
+            print("❌ No meeting to retrieve")
             return False
             
         success, response = self.run_test(
-            "Cancel Booking",
+            "Get Meeting by ID",
+            "GET",
+            f"meetings/{self.meeting_id}",
+            200
+        )
+        if success:
+            print(f"Retrieved meeting: {response['title']}")
+        return success
+
+    def test_update_meeting(self):
+        """Test updating a meeting"""
+        if not self.meeting_id:
+            print("❌ No meeting to update")
+            return False
+            
+        update_data = {
+            "title": "Updated Test Meeting",
+            "notes": "Updated agenda and notes for the meeting"
+        }
+        
+        success, response = self.run_test(
+            "Update Meeting",
+            "PUT",
+            f"meetings/{self.meeting_id}",
+            200,
+            data=update_data
+        )
+        if success:
+            print(f"Updated meeting: {response['title']}")
+        return success
+
+    def test_check_room_availability(self):
+        """Test checking room availability"""
+        if not self.rooms:
+            print("❌ No rooms to check availability")
+            return False
+            
+        room = self.rooms[0]
+        start_time = datetime.now() + timedelta(days=2)
+        end_time = start_time + timedelta(hours=2)
+        
+        success, response = self.run_test(
+            "Check Room Availability",
+            "GET",
+            f"rooms/{room['id']}/availability",
+            200,
+            params={
+                "start_date": start_time.isoformat(),
+                "end_date": end_time.isoformat()
+            }
+        )
+        if success:
+            print(f"Room availability: {'Available' if response['is_available'] else 'Not Available'}")
+        return success
+
+    def test_cancel_meeting(self):
+        """Test cancelling a meeting"""
+        if not self.meeting_id:
+            print("❌ No meeting to cancel")
+            return False
+            
+        success, response = self.run_test(
+            "Cancel Meeting",
             "DELETE",
-            f"bookings/{self.booking_id}",
+            f"meetings/{self.meeting_id}",
             200
         )
         return success
@@ -211,37 +305,160 @@ class ConferenceRoomBookingTester:
             "users",
             200
         )
-        if success:
+        if success and len(response) > 0:
             print(f"Found {len(response)} users")
+            # Save a user ID for later tests
+            self.user_id = response[0]["id"]
+        return success
+
+    def test_admin_update_user(self):
+        """Test admin updating a user"""
+        if not self.user_id:
+            print("❌ No user to update")
+            return False
+            
+        update_data = {
+            "full_name": f"Updated Test User {datetime.now().strftime('%H%M%S')}"
+        }
+        
+        success, response = self.run_test(
+            "Admin Update User",
+            "PUT",
+            f"users/{self.user_id}",
+            200,
+            data=update_data
+        )
+        if success:
+            print(f"Updated user: {response['full_name']}")
+        return success
+
+    def test_admin_reset_password(self):
+        """Test admin resetting a user's password"""
+        if not self.user_id:
+            print("❌ No user to reset password")
+            return False
+            
+        reset_data = {
+            "user_id": self.user_id,
+            "new_password": "NewTestPassword123"
+        }
+        
+        success, response = self.run_test(
+            "Admin Reset Password",
+            "POST",
+            "auth/admin-reset-password",
+            200,
+            data=reset_data
+        )
+        return success
+
+    def test_change_password(self):
+        """Test changing own password"""
+        change_data = {
+            "current_password": "admin123",
+            "new_password": "admin123"  # Same password to avoid actual change
+        }
+        
+        success, response = self.run_test(
+            "Change Password",
+            "POST",
+            "auth/change-password",
+            200,
+            data=change_data
+        )
+        return success
+
+    def test_get_audit_logs(self):
+        """Test getting audit logs"""
+        success, response = self.run_test(
+            "Get Audit Logs",
+            "GET",
+            "audit-logs",
+            200
+        )
+        if success and "logs" in response:
+            self.audit_logs = response["logs"]
+            print(f"Found {len(self.audit_logs)} audit logs")
+        return success
+
+    def test_filter_audit_logs(self):
+        """Test filtering audit logs"""
+        if not self.audit_logs:
+            print("❌ No audit logs to filter")
+            return False
+            
+        # Get a sample action from existing logs
+        if len(self.audit_logs) > 0:
+            sample_action = self.audit_logs[0]["action"]
+            
+            success, response = self.run_test(
+                "Filter Audit Logs by Action",
+                "GET",
+                "audit-logs",
+                200,
+                params={"action": sample_action}
+            )
+            if success and "logs" in response:
+                print(f"Found {len(response['logs'])} logs with action '{sample_action}'")
+            return success
+        return False
+
+    def test_send_custom_notification(self):
+        """Test sending custom notification"""
+        notification_data = {
+            "recipients": ["test@example.com"],
+            "subject": "Test Notification",
+            "body": "This is a test notification from the automated test suite."
+        }
+        
+        success, response = self.run_test(
+            "Send Custom Notification",
+            "POST",
+            "notifications/send-custom",
+            200,
+            data=notification_data
+        )
         return success
 
 def main():
     # Setup
-    tester = ConferenceRoomBookingTester()
+    tester = EnhancedConferenceRoomBookingTester()
     
     # Run tests
     if not tester.test_login("admin@company.com", "admin123"):
         print("❌ Admin login failed, stopping tests")
         return 1
 
-    # Test user info
+    # Test user info and authentication
     tester.test_get_current_user()
+    tester.test_change_password()
     
-    # Test dashboard stats
+    # Test dashboard features
     tester.test_get_dashboard_stats()
+    tester.test_get_recent_meetings()
     
     # Test getting locations, rooms, and equipment
     tester.test_get_locations()
     tester.test_get_rooms()
     tester.test_get_equipment()
     
-    # Test booking flow
-    tester.test_create_booking()
-    tester.test_get_bookings()
-    tester.test_cancel_booking()
+    # Test enhanced meeting management
+    tester.test_create_meeting()
+    tester.test_get_meetings()
+    tester.test_get_meeting_by_id()
+    tester.test_update_meeting()
+    tester.test_check_room_availability()
+    tester.test_cancel_meeting()
     
     # Test admin functionality
     tester.test_admin_get_users()
+    tester.test_admin_update_user()
+    tester.test_admin_reset_password()
+    
+    # Test audit and notification features
+    tester.test_get_audit_logs()
+    tester.test_filter_audit_logs()
+    tester.test_send_custom_notification()
 
     # Print results
     print(f"\n📊 Tests passed: {tester.tests_passed}/{tester.tests_run}")
