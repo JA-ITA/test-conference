@@ -409,21 +409,25 @@ async def get_admin_user(current_user: User = Depends(get_current_user)):
 
 # Initialize default data and templates
 async def initialize_default_data():
-    # Create default admin user
+    # Create default admin user (force recreate to fix password issues)
     admin_exists = await db.users.find_one({"email": "admin@company.com"})
-    if not admin_exists:
-        admin_user = UserCreate(
-            email="admin@company.com",
-            password="admin123",
-            full_name="System Administrator",
-            role=UserRole.ADMIN
-        )
-        hashed_password = hash_password(admin_user.password)
-        user_dict = admin_user.dict()
-        user_dict['password'] = hashed_password
-        user_obj = User(**{k: v for k, v in user_dict.items() if k != 'password'})
-        user_dict.update(user_obj.dict())
-        await db.users.insert_one(user_dict)
+    if admin_exists:
+        # Delete and recreate to ensure correct password
+        await db.users.delete_one({"email": "admin@company.com"})
+    
+    admin_user = UserCreate(
+        email="admin@company.com",
+        password="admin123",
+        full_name="System Administrator",
+        role=UserRole.ADMIN
+    )
+    hashed_password = hash_password(admin_user.password)
+    user_dict = admin_user.dict()
+    user_dict['password'] = hashed_password
+    user_obj = User(**{k: v for k, v in user_dict.items() if k != 'password'})
+    user_dict.update(user_obj.dict())
+    await db.users.insert_one(user_dict)
+    logger.info("Admin user created/recreated successfully")
     
     # Migrate existing bookings to new meeting format
     await migrate_bookings_to_meetings()
