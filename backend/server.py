@@ -12,6 +12,7 @@ import uuid
 from datetime import datetime, timedelta
 import bcrypt
 import jwt
+from jwt.exceptions import ExpiredSignatureError, InvalidTokenError
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 import smtplib
