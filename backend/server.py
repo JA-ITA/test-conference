@@ -814,6 +814,13 @@ async def login(user_data: UserLogin, background_tasks: BackgroundTasks):
         logger.warning(f"Login attempt for inactive user: {user_data.email}")
         raise HTTPException(status_code=401, detail="Account is inactive")
     
+    # Check if user is approved
+    if user.get('status') == UserStatus.PENDING:
+        raise HTTPException(status_code=401, detail="Account is pending admin approval")
+    
+    if user.get('status') == UserStatus.REJECTED:
+        raise HTTPException(status_code=401, detail="Account registration was rejected")
+    
     # Update last login
     await db.users.update_one(
         {"id": user["id"]},
