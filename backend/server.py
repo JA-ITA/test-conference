@@ -274,6 +274,29 @@ class CustomNotification(BaseModel):
     subject: str
     body: str
 
+class RoomAvailabilitySlot(BaseModel):
+    start_time: datetime
+    end_time: datetime
+    is_available: bool
+    meeting_title: Optional[str] = None
+    organizer: Optional[str] = None
+
+class AlternativeTimeSlot(BaseModel):
+    room_id: str
+    room_name: str
+    location_name: str
+    start_time: datetime
+    end_time: datetime
+    duration_hours: int
+
+class RoomAvailabilityResponse(BaseModel):
+    room_id: str
+    room_name: str
+    location_name: str
+    date: str
+    slots: List[RoomAvailabilitySlot]
+    alternative_times: List[AlternativeTimeSlot] = []
+
 class AuditLog(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     user_id: Optional[str] = None
