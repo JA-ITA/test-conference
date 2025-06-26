@@ -81,15 +81,24 @@ class AuditAction(str, Enum):
     ROOM_DELETED = "room_deleted"
 
 # Enhanced Pydantic Models
+class UserStatus(str, Enum):
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    INACTIVE = "inactive"
+
 class User(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     email: EmailStr
     full_name: str
     role: UserRole = UserRole.USER
+    status: UserStatus = UserStatus.PENDING
     is_active: bool = True
     last_login: Optional[datetime] = None
     created_at: datetime = Field(default_factory=datetime.utcnow)
     updated_at: datetime = Field(default_factory=datetime.utcnow)
+    approved_by: Optional[str] = None
+    approved_at: Optional[datetime] = None
 
 class UserCreate(BaseModel):
     email: EmailStr
@@ -100,7 +109,13 @@ class UserCreate(BaseModel):
 class UserUpdate(BaseModel):
     full_name: Optional[str] = None
     role: Optional[UserRole] = None
+    status: Optional[UserStatus] = None
     is_active: Optional[bool] = None
+
+class UserApproval(BaseModel):
+    user_id: str
+    status: UserStatus  # approved or rejected
+    reason: Optional[str] = None
 
 class PasswordChange(BaseModel):
     current_password: str
