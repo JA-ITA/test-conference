@@ -463,6 +463,8 @@ async def initialize_default_data():
     hashed_password = hash_password(admin_user.password)
     user_dict = admin_user.dict()
     user_dict['password'] = hashed_password
+    user_dict['status'] = UserStatus.APPROVED  # Admin is pre-approved
+    user_dict['approved_at'] = datetime.utcnow()
     user_obj = User(**{k: v for k, v in user_dict.items() if k != 'password'})
     user_dict.update(user_obj.dict())
     await db.users.insert_one(user_dict)
