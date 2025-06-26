@@ -981,6 +981,7 @@ async def get_users(
     page: int = 1,
     limit: int = 50,
     search: Optional[str] = None,
+    status: Optional[UserStatus] = None,
     current_user: User = Depends(get_admin_user)
 ):
     skip = (page - 1) * limit
@@ -992,7 +993,16 @@ async def get_users(
             {"email": {"$regex": search, "$options": "i"}}
         ]
     
+    if status:
+        query["status"] = status
+    
     users = await db.users.find(query).skip(skip).limit(limit).to_list(limit)
+    return [User(**user) for user in users]
+
+@api_router.get("/users/pending-approval", response_model=List[User])
+async def get_pending_users(current_user: User = Depends(get_admin_user)):
+    """Get all users pending approval"""
+    users = await db.users.find({"status": UserStatus.PENDING}).to_list(100)
     return [User(**user) for user in users]
 
 @api_router.put("/users/{user_id}", response_model=User)
