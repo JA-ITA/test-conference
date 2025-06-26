@@ -1503,40 +1503,262 @@ async def cancel_meeting(
     
     return {"message": "Meeting cancelled successfully"}
 
-# Room Availability Route
-@api_router.get("/rooms/{room_id}/availability")
-async def check_room_availability(
+# Enhanced Room Availability Routes
+@api_router.get("/rooms/{room_id}/availability-detailed", response_model=RoomAvailabilityResponse)
+async def get_detailed_room_availability(
     room_id: str,
-    start_date: str,
-    end_date: str,
+    date: str,
+    duration_hours: int = 1,
     current_user: User = Depends(get_current_user)
 ):
-    """Check room availability for a given date range"""
-    start_dt = datetime.fromisoformat(start_date)
-    end_dt = datetime.fromisoformat(end_date)
+    """Get detailed room availability with time slots and alternatives"""
+    try:
+        target_date = datetime.strptime(date, '%Y-%m-%d').date()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD")
     
-    # Get existing bookings for the room in the date range
+    # Get room and location info
+    room = await db.rooms.find_one({"id": room_id})
+    if not room:
+        raise HTTPException(status_code=404, detail="Room not found")
+    
+    location = await db.locations.find_one({"id": room["location_id"]})
+    location_name = location["name"] if location else "Unknown Location"
+    
+    # Get bookings for the day
+    start_of_day = datetime.combine(target_date, datetime.min.time())
+    end_of_day = datetime.combine(target_date, datetime.max.time())
+    
     bookings = await db.bookings.find({
         "room_id": room_id,
         "status": MeetingStatus.CONFIRMED,
-        "start_time": {"$lt": end_dt},
-        "end_time": {"$gt": start_dt}
-    }).to_list(1000)
+        "start_time": {"$lt": end_of_day},
+        "end_time": {"$gt": start_of_day}
+    }).to_list(100)
+    
+    # Generate hourly slots from 8 AM to 8 PM
+    slots = []
+    current_time = datetime.combine(target_date, datetime.min.time().replace(hour=8))
+    end_time = datetime.combine(target_date, datetime.min.time().replace(hour=20))
+    
+    while current_time < end_time:
+        slot_end = current_time + timedelta(hours=1)
+        
+        # Check if slot conflicts with any booking
+        conflicting_booking = None
+        for booking in bookings:
+            if (booking["start_time"] < slot_end and booking["end_time"] > current_time):
+                conflicting_booking = booking
+                break
+        
+        slot = RoomAvailabilitySlot(
+            start_time=current_time,
+            end_time=slot_end,
+            is_available=conflicting_booking is None,
+            meeting_title=conflicting_booking["title"] if conflicting_booking else None,
+            organizer=conflicting_booking["organizer_name"] if conflicting_booking else None
+        )
+        slots.append(slot)
+        current_time = slot_end
+    
+    # Find alternative times if requested duration is not available
+    alternative_times = await find_alternative_time_slots(
+        room_id, target_date, duration_hours, bookings
+    )
+    
+    return RoomAvailabilityResponse(
+        room_id=room_id,
+        room_name=room["name"],
+        location_name=location_name,
+        date=date,
+        slots=slots,
+        alternative_times=alternative_times
+    )
+
+async def find_alternative_time_slots(
+    room_id: str, 
+    target_date: datetime.date, 
+    duration_hours: int,
+    existing_bookings: List[Dict]
+) -> List[AlternativeTimeSlot]:
+    """Find alternative time slots for the same room or other rooms"""
+    alternatives = []
+    
+    # Get room and location info
+    room = await db.rooms.find_one({"id": room_id})
+    location = await db.locations.find_one({"id": room["location_id"]})
+    
+    # Check next 7 days
+    for days_ahead in range(1, 8):
+        check_date = target_date + timedelta(days=days_ahead)
+        start_of_day = datetime.combine(check_date, datetime.min.time().replace(hour=8))
+        end_of_day = datetime.combine(check_date, datetime.min.time().replace(hour=20))
+        
+        # Get bookings for this day
+        day_bookings = await db.bookings.find({
+            "room_id": room_id,
+            "status": MeetingStatus.CONFIRMED,
+            "start_time": {"$lt": end_of_day},
+            "end_time": {"$gt": start_of_day}
+        }).to_list(100)
+        
+        # Find available slots
+        current_time = start_of_day
+        while current_time + timedelta(hours=duration_hours) <= end_of_day:
+            slot_end = current_time + timedelta(hours=duration_hours)
+            
+            # Check if this time slot is free
+            is_free = True
+            for booking in day_bookings:
+                if (booking["start_time"] < slot_end and booking["end_time"] > current_time):
+                    is_free = False
+                    break
+            
+            if is_free:
+                alternatives.append(AlternativeTimeSlot(
+                    room_id=room_id,
+                    room_name=room["name"],
+                    location_name=location["name"] if location else "Unknown",
+                    start_time=current_time,
+                    end_time=slot_end,
+                    duration_hours=duration_hours
+                ))
+                
+                # Limit to 5 alternatives per room
+                if len(alternatives) >= 5:
+                    break
+            
+            current_time += timedelta(hours=1)
+        
+        if len(alternatives) >= 5:
+            break
+    
+    # Also check other rooms in the same location
+    if len(alternatives) < 5:
+        other_rooms = await db.rooms.find({
+            "location_id": room["location_id"],
+            "id": {"$ne": room_id},
+            "is_active": True
+        }).to_list(10)
+        
+        for other_room in other_rooms:
+            # Check availability in the original date for other rooms
+            start_of_day = datetime.combine(target_date, datetime.min.time().replace(hour=8))
+            end_of_day = datetime.combine(target_date, datetime.min.time().replace(hour=20))
+            
+            room_bookings = await db.bookings.find({
+                "room_id": other_room["id"],
+                "status": MeetingStatus.CONFIRMED,
+                "start_time": {"$lt": end_of_day},
+                "end_time": {"$gt": start_of_day}
+            }).to_list(100)
+            
+            current_time = start_of_day
+            while current_time + timedelta(hours=duration_hours) <= end_of_day:
+                slot_end = current_time + timedelta(hours=duration_hours)
+                
+                is_free = True
+                for booking in room_bookings:
+                    if (booking["start_time"] < slot_end and booking["end_time"] > current_time):
+                        is_free = False
+                        break
+                
+                if is_free:
+                    alternatives.append(AlternativeTimeSlot(
+                        room_id=other_room["id"],
+                        room_name=other_room["name"],
+                        location_name=location["name"] if location else "Unknown",
+                        start_time=current_time,
+                        end_time=slot_end,
+                        duration_hours=duration_hours
+                    ))
+                    break  # One slot per room
+                
+                current_time += timedelta(hours=1)
+            
+            if len(alternatives) >= 10:
+                break
+    
+    return alternatives
+
+@api_router.get("/calendar/monthly/{year}/{month}")
+async def get_monthly_calendar(
+    year: int,
+    month: int,
+    location_id: Optional[str] = None,
+    room_id: Optional[str] = None,
+    current_user: User = Depends(get_current_user)
+):
+    """Get monthly calendar view with all bookings"""
+    # Validate month and year
+    if month < 1 or month > 12:
+        raise HTTPException(status_code=400, detail="Invalid month")
+    
+    # Get start and end of month
+    start_date = datetime(year, month, 1)
+    if month == 12:
+        end_date = datetime(year + 1, 1, 1) - timedelta(days=1)
+    else:
+        end_date = datetime(year, month + 1, 1) - timedelta(days=1)
+    
+    # Build query
+    query = {
+        "start_time": {"$lte": end_date},
+        "end_time": {"$gte": start_date},
+        "status": MeetingStatus.CONFIRMED
+    }
+    
+    if room_id:
+        query["room_id"] = room_id
+    elif location_id:
+        # Get all rooms in the location
+        location_rooms = await db.rooms.find({"location_id": location_id}).to_list(100)
+        room_ids = [room["id"] for room in location_rooms]
+        query["room_id"] = {"$in": room_ids}
+    
+    # Non-admin users can only see their own meetings
+    if current_user.role != UserRole.ADMIN:
+        query["$or"] = [
+            {"organizer_id": current_user.id},
+            {"user_id": current_user.id}  # Backward compatibility
+        ]
+    
+    # Get meetings
+    meetings = await db.bookings.find(query).to_list(1000)
+    
+    # Enrich with room and location data
+    calendar_events = []
+    for meeting in meetings:
+        try:
+            converted_meeting = await convert_booking_to_meeting(meeting)
+            room = await db.rooms.find_one({"id": meeting["room_id"]})
+            location = await db.locations.find_one({"id": room["location_id"]}) if room else None
+            
+            calendar_events.append({
+                "id": meeting["id"],
+                "title": meeting["title"],
+                "organizer": meeting.get("organizer_name", "Unknown"),
+                "start_time": meeting["start_time"].isoformat(),
+                "end_time": meeting["end_time"].isoformat(),
+                "room_name": room["name"] if room else "Unknown Room",
+                "location_name": location["name"] if location else "Unknown Location",
+                "status": meeting["status"],
+                "description": meeting.get("description", ""),
+                "notes": meeting.get("notes", ""),
+                "invitees_count": len(meeting.get("invitees", [])),
+                "has_catering": len(meeting.get("catering_requests", [])) > 0,
+                "has_equipment": len(meeting.get("equipment_requests", [])) > 0
+            })
+        except Exception as e:
+            logger.error(f"Error processing meeting {meeting.get('id', 'unknown')}: {str(e)}")
+            continue
     
     return {
-        "room_id": room_id,
-        "date_range": {"start": start_date, "end": end_date},
-        "is_available": len(bookings) == 0,
-        "conflicts": [
-            {
-                "meeting_id": booking["id"],
-                "title": booking["title"],
-                "start_time": booking["start_time"].isoformat(),
-                "end_time": booking["end_time"].isoformat(),
-                "organizer": booking["organizer_name"]
-            }
-            for booking in bookings
-        ]
+        "year": year,
+        "month": month,
+        "events": calendar_events,
+        "month_name": start_date.strftime("%B"),
+        "total_events": len(calendar_events)
     }
 
 # Notification Management Routes
