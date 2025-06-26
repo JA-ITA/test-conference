@@ -662,10 +662,11 @@ async def register(user_data: UserCreate, background_tasks: BackgroundTasks):
     if existing_user:
         raise HTTPException(status_code=400, detail="Email already registered")
     
-    # Hash password and create user
+    # Hash password and create user (pending approval)
     hashed_password = hash_password(user_data.password)
     user_dict = user_data.dict()
     user_dict['password'] = hashed_password
+    user_dict['status'] = UserStatus.PENDING  # Requires admin approval
     user_obj = User(**{k: v for k, v in user_dict.items() if k != 'password'})
     user_dict.update(user_obj.dict())
     
@@ -678,17 +679,124 @@ async def register(user_data: UserCreate, background_tasks: BackgroundTasks):
         user_id=user_obj.id,
         user_email=user_obj.email,
         resource_type="user",
-        resource_id=user_obj.id
+        resource_id=user_obj.id,
+        details={"status": "pending_approval"}
     )
     
-    # Create access token
-    access_token = create_access_token(data={"sub": user_obj.id})
+    # Notify admins about new registration
+    background_tasks.add_task(
+        notify_admins_new_registration,
+        user_obj
+    )
     
     return {
-        "access_token": access_token,
-        "token_type": "bearer",
-        "user": user_obj
+        "message": "Registration successful! Your account is pending admin approval.",
+        "user_id": user_obj.id,
+        "status": "pending_approval"
     }
+
+async def notify_admins_new_registration(user: User):
+    """Notify all admins about new user registration"""
+    admins = await db.users.find({"role": "admin", "is_active": True}).to_list(100)
+    admin_emails = [admin["email"] for admin in admins]
+    
+    subject = f"New User Registration: {user.full_name}"
+    body = f"""
+A new user has registered and is awaiting approval:
+
+Name: {user.full_name}
+Email: {user.email}
+Registration Date: {user.created_at.strftime('%Y-%m-%d %H:%M')}
+
+Please log in to the admin panel to approve or reject this user.
+"""
+    
+    for email in admin_emails:
+        await send_email(email, subject, body)
+
+@api_router.post("/auth/approve-user")
+async def approve_user(
+    approval_data: UserApproval,
+    current_user: User = Depends(get_admin_user),
+    background_tasks: BackgroundTasks = BackgroundTasks()
+):
+    """Approve or reject a pending user registration"""
+    user = await db.users.find_one({"id": approval_data.user_id})
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    if user["status"] != UserStatus.PENDING:
+        raise HTTPException(status_code=400, detail="User is not pending approval")
+    
+    # Update user status
+    update_data = {
+        "status": approval_data.status,
+        "updated_at": datetime.utcnow()
+    }
+    
+    if approval_data.status == UserStatus.APPROVED:
+        update_data["approved_by"] = current_user.id
+        update_data["approved_at"] = datetime.utcnow()
+        update_data["is_active"] = True
+    else:
+        update_data["is_active"] = False
+    
+    await db.users.update_one({"id": approval_data.user_id}, {"$set": update_data})
+    
+    # Log audit action
+    background_tasks.add_task(
+        log_audit_action,
+        action=AuditAction.USER_UPDATED,
+        user_id=current_user.id,
+        user_email=current_user.email,
+        resource_type="user",
+        resource_id=approval_data.user_id,
+        details={
+            "action": "user_approval",
+            "status": approval_data.status,
+            "reason": approval_data.reason
+        }
+    )
+    
+    # Send notification to user
+    background_tasks.add_task(
+        send_approval_notification,
+        user["email"],
+        user["full_name"],
+        approval_data.status,
+        approval_data.reason
+    )
+    
+    return {"message": f"User {approval_data.status} successfully"}
+
+async def send_approval_notification(email: str, name: str, status: UserStatus, reason: Optional[str]):
+    """Send approval/rejection notification to user"""
+    if status == UserStatus.APPROVED:
+        subject = "Account Approved - Conference Room Booking System"
+        body = f"""
+Dear {name},
+
+Your account has been approved! You can now log in to the Conference Room Booking System.
+
+Best regards,
+Conference Room Booking System
+"""
+    else:
+        subject = "Account Registration Update - Conference Room Booking System"
+        body = f"""
+Dear {name},
+
+We regret to inform you that your account registration has been rejected.
+
+{f"Reason: {reason}" if reason else ""}
+
+If you have any questions, please contact your administrator.
+
+Best regards,
+Conference Room Booking System
+"""
+    
+    await send_email(email, subject, body)
 
 @api_router.post("/auth/login", response_model=dict)
 async def login(user_data: UserLogin, background_tasks: BackgroundTasks):
