@@ -1032,7 +1032,8 @@ const EnhancedBookMeetingForm = ({ locations, rooms, equipment, onMeetingCreated
     end_time: '',
     invitees: [],
     catering_requests: [],
-    equipment_requests: []
+    equipment_requests: [],
+    custom_field_values: {}
   });
   const [newInvitee, setNewInvitee] = useState({ email: '', name: '' });
   const [availableRooms, setAvailableRooms] = useState([]);
@@ -1043,11 +1044,21 @@ const EnhancedBookMeetingForm = ({ locations, rooms, equipment, onMeetingCreated
   const [roomAvailability, setRoomAvailability] = useState(null);
   const [alternatives, setAlternatives] = useState([]);
   const [customFields, setCustomFields] = useState([]);
+  const [availableTimeSlots, setAvailableTimeSlots] = useState([]);
 
   useEffect(() => {
-    if (formData.location_id) {
-      setAvailableRooms(rooms.filter(room => room.location_id === formData.location_id && room.is_active));
-      setAvailableEquipment(equipment.filter(eq => eq.location_id === formData.location_id));
+    // Load custom fields when component mounts
+    fetchCustomFields();
+  }, []);
+
+  const fetchCustomFields = async () => {
+    try {
+      const response = await axios.get(`${API}/custom-fields`);
+      setCustomFields(response.data);
+    } catch (error) {
+      console.error('Error fetching custom fields:', error);
+    }
+  };
       setFormData(prev => ({ ...prev, room_id: '' }));
     }
   }, [formData.location_id, rooms, equipment]);
