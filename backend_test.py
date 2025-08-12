@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 import json
 
 class EnhancedConferenceRoomBookingTester:
-    def __init__(self, base_url="https://86c9fdaa-0cb1-45a5-9496-44b7583dde15.preview.emergentagent.com/api"):
+    def __init__(self, base_url="https://preview-25.preview.emergentagent.com/api"):
         self.base_url = base_url
         self.token = None
         self.user_data = None
