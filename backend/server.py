@@ -230,6 +230,7 @@ class Meeting(BaseModel):
     invitees: List[Invitee] = []
     catering_requests: List[CateringItem] = []
     equipment_requests: List[EquipmentRequest] = []
+    custom_field_values: Dict[str, Any] = {}  # Store custom field values
     status: MeetingStatus = MeetingStatus.CONFIRMED
     created_at: datetime = Field(default_factory=datetime.utcnow)
     updated_at: datetime = Field(default_factory=datetime.utcnow)
