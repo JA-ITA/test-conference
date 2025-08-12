@@ -1909,6 +1909,267 @@ async def get_monthly_calendar(
         "total_events": len(calendar_events)
     }
 
+# Enhanced Meeting Management Routes
+@api_router.get("/meetings/user/{user_id}", response_model=List[Meeting])
+async def get_user_meetings(
+    user_id: str,
+    status: Optional[MeetingStatus] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    current_user: User = Depends(get_current_user)
+):
+    """Get all meetings for a specific user with filtering options"""
+    # Users can only access their own meetings unless they're admin
+    if current_user.role != UserRole.ADMIN and user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Permission denied")
+    
+    query = {
+        "$or": [
+            {"organizer_id": user_id},
+            {"user_id": user_id}  # Backward compatibility
+        ]
+    }
+    
+    if status:
+        query["status"] = status
+    
+    if start_date and end_date:
+        query["start_time"] = {
+            "$gte": datetime.fromisoformat(start_date),
+            "$lte": datetime.fromisoformat(end_date)
+        }
+    
+    meetings = await db.bookings.find(query).sort("start_time", -1).to_list(1000)
+    
+    result_meetings = []
+    for meeting in meetings:
+        try:
+            converted_meeting = await convert_booking_to_meeting(meeting)
+            # Enrich with room and location data
+            room = await db.rooms.find_one({"id": meeting["room_id"]})
+            if room:
+                location = await db.locations.find_one({"id": room["location_id"]})
+                meeting["room_name"] = room["name"]
+                meeting["location_name"] = location["name"] if location else "Unknown"
+            result_meetings.append(converted_meeting)
+        except Exception as e:
+            logger.error(f"Error processing meeting {meeting.get('id', 'unknown')}: {str(e)}")
+            continue
+    
+    return result_meetings
+
+@api_router.get("/meetings/calendar/all")
+async def get_all_calendar_meetings(
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    location_id: Optional[str] = None,
+    room_id: Optional[str] = None,
+    include_cancelled: bool = False,
+    current_user: User = Depends(get_current_user)
+):
+    """Get all meetings for calendar display with enhanced filtering"""
+    query = {}
+    
+    # Non-admin users can only see their own meetings
+    if current_user.role != UserRole.ADMIN:
+        query["$or"] = [
+            {"organizer_id": current_user.id},
+            {"user_id": current_user.id}  # Backward compatibility
+        ]
+    
+    # Status filter
+    if include_cancelled:
+        query["status"] = {"$in": [MeetingStatus.CONFIRMED, MeetingStatus.CANCELLED]}
+    else:
+        query["status"] = MeetingStatus.CONFIRMED
+    
+    # Date range filter
+    if start_date and end_date:
+        query["start_time"] = {
+            "$gte": datetime.fromisoformat(start_date),
+            "$lte": datetime.fromisoformat(end_date)
+        }
+    
+    # Room/Location filter
+    if room_id:
+        query["room_id"] = room_id
+    elif location_id:
+        # Get all rooms in the location
+        location_rooms = await db.rooms.find({"location_id": location_id}).to_list(100)
+        room_ids = [room["id"] for room in location_rooms]
+        query["room_id"] = {"$in": room_ids}
+    
+    meetings = await db.bookings.find(query).sort("start_time", 1).to_list(2000)
+    
+    # Enrich with room and location data
+    calendar_events = []
+    for meeting in meetings:
+        try:
+            converted_meeting = await convert_booking_to_meeting(meeting)
+            room = await db.rooms.find_one({"id": meeting["room_id"]})
+            location = await db.locations.find_one({"id": room["location_id"]}) if room else None
+            
+            calendar_events.append({
+                "id": meeting["id"],
+                "title": meeting["title"],
+                "organizer": meeting.get("organizer_name", "Unknown"),
+                "start_time": meeting["start_time"].isoformat(),
+                "end_time": meeting["end_time"].isoformat(),
+                "room_id": meeting["room_id"],
+                "room_name": room["name"] if room else "Unknown Room",
+                "location_id": room["location_id"] if room else None,
+                "location_name": location["name"] if location else "Unknown Location",
+                "status": meeting["status"],
+                "description": meeting.get("description", ""),
+                "notes": meeting.get("notes", ""),
+                "invitees_count": len(meeting.get("invitees", [])),
+                "has_catering": len(meeting.get("catering_requests", [])) > 0,
+                "has_equipment": len(meeting.get("equipment_requests", [])) > 0,
+                "custom_field_values": meeting.get("custom_field_values", {})
+            })
+        except Exception as e:
+            logger.error(f"Error processing meeting {meeting.get('id', 'unknown')}: {str(e)}")
+            continue
+    
+    return {
+        "events": calendar_events,
+        "total_events": len(calendar_events)
+    }
+
+@api_router.patch("/meetings/{meeting_id}/status")
+async def update_meeting_status(
+    meeting_id: str,
+    status: MeetingStatus,
+    reason: Optional[str] = None,
+    current_user: User = Depends(get_current_user),
+    background_tasks: BackgroundTasks = BackgroundTasks()
+):
+    """Update meeting status (confirm, cancel, reschedule)"""
+    meeting = await db.bookings.find_one({"id": meeting_id})
+    if not meeting:
+        raise HTTPException(status_code=404, detail="Meeting not found")
+    
+    # Check permissions
+    if (current_user.role != UserRole.ADMIN and 
+        meeting.get("organizer_id") != current_user.id and 
+        meeting.get("user_id") != current_user.id):
+        raise HTTPException(status_code=403, detail="Permission denied")
+    
+    # Update status
+    await db.bookings.update_one(
+        {"id": meeting_id},
+        {"$set": {"status": status, "updated_at": datetime.utcnow()}}
+    )
+    
+    # Log audit action
+    background_tasks.add_task(
+        log_audit_action,
+        action=AuditAction.MEETING_UPDATED,
+        user_id=current_user.id,
+        user_email=current_user.email,
+        resource_type="meeting",
+        resource_id=meeting_id,
+        details={"action": f"status_changed_to_{status}", "reason": reason}
+    )
+    
+    # Send notifications based on status change
+    updated_meeting = await db.bookings.find_one({"id": meeting_id})
+    meeting_obj = Meeting(**updated_meeting)
+    recipients = [meeting_obj.organizer_name] + [invitee.email for invitee in meeting_obj.invitees]
+    
+    notification_type = None
+    if status == MeetingStatus.CANCELLED:
+        notification_type = NotificationType.MEETING_CANCELLED
+    elif status == MeetingStatus.RESCHEDULED:
+        notification_type = NotificationType.MEETING_RESCHEDULED
+    
+    if notification_type:
+        background_tasks.add_task(
+            send_meeting_notification,
+            meeting_obj,
+            notification_type,
+            recipients,
+            {"reason": reason} if reason else None
+        )
+    
+    return {"message": f"Meeting status updated to {status}"}
+
+@api_router.get("/time-slots/available")
+async def get_available_time_slots(
+    date: str,
+    room_id: Optional[str] = None,
+    location_id: Optional[str] = None,
+    duration_minutes: int = 60,
+    start_hour: int = 8,
+    end_hour: int = 18,
+    current_user: User = Depends(get_current_user)
+):
+    """Get available time slots for booking with customizable parameters"""
+    try:
+        target_date = datetime.strptime(date, '%Y-%m-%d').date()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD")
+    
+    # Get rooms to check
+    rooms_to_check = []
+    if room_id:
+        room = await db.rooms.find_one({"id": room_id, "is_active": True})
+        if room:
+            rooms_to_check.append(room)
+    elif location_id:
+        rooms_to_check = await db.rooms.find({"location_id": location_id, "is_active": True}).to_list(100)
+    else:
+        rooms_to_check = await db.rooms.find({"is_active": True}).to_list(100)
+    
+    available_slots = []
+    
+    for room in rooms_to_check:
+        # Get bookings for this room on this date
+        start_of_day = datetime.combine(target_date, datetime.min.time().replace(hour=start_hour))
+        end_of_day = datetime.combine(target_date, datetime.min.time().replace(hour=end_hour))
+        
+        bookings = await db.bookings.find({
+            "room_id": room["id"],
+            "status": MeetingStatus.CONFIRMED,
+            "start_time": {"$lt": end_of_day},
+            "end_time": {"$gt": start_of_day}
+        }).to_list(100)
+        
+        # Check each time slot
+        current_time = start_of_day
+        while current_time + timedelta(minutes=duration_minutes) <= end_of_day:
+            slot_end = current_time + timedelta(minutes=duration_minutes)
+            
+            # Check if this slot conflicts with any booking
+            is_available = True
+            for booking in bookings:
+                if (booking["start_time"] < slot_end and booking["end_time"] > current_time):
+                    is_available = False
+                    break
+            
+            if is_available:
+                # Get location info
+                location = await db.locations.find_one({"id": room["location_id"]})
+                
+                available_slots.append({
+                    "room_id": room["id"],
+                    "room_name": room["name"],
+                    "location_id": room["location_id"],
+                    "location_name": location["name"] if location else "Unknown",
+                    "start_time": current_time.isoformat(),
+                    "end_time": slot_end.isoformat(),
+                    "duration_minutes": duration_minutes,
+                    "capacity": room["capacity"]
+                })
+            
+            current_time += timedelta(minutes=30)  # Check every 30 minutes
+    
+    return {
+        "date": date,
+        "available_slots": available_slots,
+        "total_slots": len(available_slots)
+    }
+
 # Notification Management Routes
 @api_router.get("/notification-templates", response_model=List[NotificationTemplate])
 async def get_notification_templates(current_user: User = Depends(get_admin_user)):
