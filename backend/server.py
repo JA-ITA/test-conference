@@ -245,6 +245,7 @@ class MeetingCreate(BaseModel):
     invitees: List[Invitee] = []
     catering_requests: List[CateringItem] = []
     equipment_requests: List[EquipmentRequest] = []
+    custom_field_values: Dict[str, Any] = {}  # Support custom fields
 
 class MeetingUpdate(BaseModel):
     title: Optional[str] = None
