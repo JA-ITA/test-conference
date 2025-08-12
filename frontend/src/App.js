@@ -1510,6 +1510,372 @@ const MyMeetingsView = ({ onDataUpdated }) => {
   );
 };
 
+// Comprehensive Meeting Management Component
+const ComprehensiveMeetingManagement = () => {
+  const { user, isAdmin } = useAuth();
+  const [meetings, setMeetings] = useState([]);
+  const [filteredMeetings, setFilteredMeetings] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [filters, setFilters] = useState({
+    status: '',
+    dateRange: '',
+    search: ''
+  });
+  const [selectedMeeting, setSelectedMeeting] = useState(null);
+  const [showEditModal, setShowEditModal] = useState(false);
+  const [locations, setLocations] = useState([]);
+  const [rooms, setRooms] = useState([]);
+
+  useEffect(() => {
+    fetchData();
+  }, []);
+
+  useEffect(() => {
+    applyFilters();
+  }, [meetings, filters]);
+
+  const fetchData = async () => {
+    try {
+      const [meetingsRes, locationsRes, roomsRes] = await Promise.all([
+        axios.get(`${API}/meetings/user/${user.id}`),
+        axios.get(`${API}/locations`),
+        axios.get(`${API}/rooms`)
+      ]);
+      setMeetings(meetingsRes.data);
+      setLocations(locationsRes.data);
+      setRooms(roomsRes.data);
+    } catch (error) {
+      console.error('Error fetching data:', error);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const applyFilters = () => {
+    let filtered = [...meetings];
+
+    if (filters.status) {
+      filtered = filtered.filter(meeting => meeting.status === filters.status);
+    }
+
+    if (filters.search) {
+      const searchLower = filters.search.toLowerCase();
+      filtered = filtered.filter(meeting =>
+        meeting.title.toLowerCase().includes(searchLower) ||
+        meeting.description?.toLowerCase().includes(searchLower) ||
+        meeting.organizer_name.toLowerCase().includes(searchLower)
+      );
+    }
+
+    if (filters.dateRange) {
+      const today = new Date();
+      filtered = filtered.filter(meeting => {
+        const meetingDate = new Date(meeting.start_time);
+        switch (filters.dateRange) {
+          case 'today':
+            return meetingDate.toDateString() === today.toDateString();
+          case 'this_week':
+            const weekStart = new Date(today.setDate(today.getDate() - today.getDay()));
+            const weekEnd = new Date(today.setDate(today.getDate() - today.getDay() + 6));
+            return meetingDate >= weekStart && meetingDate <= weekEnd;
+          case 'this_month':
+            return meetingDate.getMonth() === today.getMonth() && meetingDate.getFullYear() === today.getFullYear();
+          case 'upcoming':
+            return meetingDate > new Date();
+          case 'past':
+            return meetingDate < new Date();
+          default:
+            return true;
+        }
+      });
+    }
+
+    setFilteredMeetings(filtered);
+  };
+
+  const handleStatusChange = async (meetingId, newStatus, reason = '') => {
+    try {
+      await axios.patch(`${API}/meetings/${meetingId}/status?status=${newStatus}`, 
+        reason ? { reason } : {}
+      );
+      fetchData();
+    } catch (error) {
+      alert('Failed to update meeting status: ' + (error.response?.data?.detail || error.message));
+    }
+  };
+
+  const handleEditMeeting = async (meetingData) => {
+    try {
+      await axios.put(`${API}/meetings/${selectedMeeting.id}`, meetingData);
+      setShowEditModal(false);
+      setSelectedMeeting(null);
+      fetchData();
+    } catch (error) {
+      alert('Failed to update meeting: ' + (error.response?.data?.detail || error.message));
+    }
+  };
+
+  const MeetingCard = ({ meeting }) => {
+    const room = rooms.find(r => r.id === meeting.room_id);
+    const location = locations.find(l => l.id === room?.location_id);
+    const isUpcoming = new Date(meeting.start_time) > new Date();
+    const isPast = new Date(meeting.end_time) < new Date();
+    const isActive = new Date(meeting.start_time) <= new Date() && new Date(meeting.end_time) >= new Date();
+
+    return (
+      <div className={`border rounded-lg p-4 ${
+        meeting.status === 'confirmed' ? 'border-green-200 bg-green-50' : 
+        meeting.status === 'cancelled' ? 'border-red-200 bg-red-50' : 
+        'border-yellow-200 bg-yellow-50'
+      }`}>
+        <div className="flex justify-between items-start mb-3">
+          <div className="flex-1">
+            <h3 className="text-lg font-semibold text-gray-900">{meeting.title}</h3>
+            <p className="text-sm text-gray-600 mt-1">{meeting.description}</p>
+          </div>
+          <div className="flex items-center space-x-2">
+            <span 
+              className={`px-3 py-1 rounded-full text-xs font-medium ${
+                meeting.status === 'confirmed' ? 'bg-green-100 text-green-800' :
+                meeting.status === 'cancelled' ? 'bg-red-100 text-red-800' :
+                'bg-yellow-100 text-yellow-800'
+              }`}
+            >
+              {meeting.status}
+            </span>
+            {isActive && (
+              <span className="px-3 py-1 rounded-full text-xs font-medium bg-blue-100 text-blue-800">
+                Active Now
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm text-gray-600 mb-3">
+          <div>
+            <p><strong>📅 Date:</strong> {new Date(meeting.start_time).toLocaleDateString()}</p>
+            <p><strong>🕐 Time:</strong> {new Date(meeting.start_time).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})} - {new Date(meeting.end_time).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</p>
+            <p><strong>📍 Location:</strong> {room?.name} ({location?.name})</p>
+          </div>
+          <div>
+            <p><strong>👤 Organizer:</strong> {meeting.organizer_name}</p>
+            <p><strong>👥 Attendees:</strong> {meeting.invitees?.length || 0}</p>
+            <p><strong>⏱️ Duration:</strong> {Math.round((new Date(meeting.end_time) - new Date(meeting.start_time)) / (1000 * 60))} minutes</p>
+          </div>
+        </div>
+
+        {meeting.notes && (
+          <div className="mb-3">
+            <p className="text-sm"><strong>📝 Notes:</strong> {meeting.notes}</p>
+          </div>
+        )}
+
+        {meeting.invitees && meeting.invitees.length > 0 && (
+          <div className="mb-3">
+            <p className="text-sm font-medium text-gray-700 mb-1">Attendees:</p>
+            <div className="flex flex-wrap gap-2">
+              {meeting.invitees.map((invitee, index) => (
+                <span key={index} className="bg-gray-100 text-gray-700 px-2 py-1 rounded text-xs">
+                  {invitee.name || invitee.email}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="flex items-center justify-between pt-3 border-t">
+          <div className="flex space-x-2 text-xs">
+            {meeting.catering_requests?.length > 0 && (
+              <span className="bg-orange-100 text-orange-700 px-2 py-1 rounded">🍽️ Catering</span>
+            )}
+            {meeting.equipment_requests?.length > 0 && (
+              <span className="bg-blue-100 text-blue-700 px-2 py-1 rounded">🖥️ Equipment</span>
+            )}
+          </div>
+          
+          <div className="flex space-x-2">
+            <button
+              onClick={() => {
+                setSelectedMeeting(meeting);
+                setShowEditModal(true);
+              }}
+              className="text-indigo-600 hover:text-indigo-800 text-sm font-medium"
+              disabled={isPast && meeting.status !== 'cancelled'}
+            >
+              {isPast ? 'View' : 'Edit'}
+            </button>
+            
+            {meeting.status === 'confirmed' && isUpcoming && (
+              <button
+                onClick={() => {
+                  if (window.confirm('Are you sure you want to cancel this meeting?')) {
+                    const reason = prompt('Please provide a reason for cancellation (optional):');
+                    handleStatusChange(meeting.id, 'cancelled', reason);
+                  }
+                }}
+                className="text-red-600 hover:text-red-800 text-sm font-medium"
+              >
+                Cancel
+              </button>
+            )}
+            
+            {meeting.status === 'cancelled' && isUpcoming && (
+              <button
+                onClick={() => handleStatusChange(meeting.id, 'confirmed')}
+                className="text-green-600 hover:text-green-800 text-sm font-medium"
+              >
+                Reactivate
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center py-12">
+        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600"></div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h2 className="text-3xl font-bold text-gray-900 mb-2">Meeting Management</h2>
+        <p className="text-gray-600">Comprehensive management of all your meeting requests</p>
+      </div>
+
+      {/* Filters */}
+      <div className="bg-white rounded-xl shadow-sm p-6">
+        <h3 className="text-lg font-semibold text-gray-900 mb-4">Filters & Search</h3>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-2">Search</label>
+            <input
+              type="text"
+              placeholder="Search meetings..."
+              value={filters.search}
+              onChange={(e) => setFilters({ ...filters, search: e.target.value })}
+              className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+          </div>
+          
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-2">Status</label>
+            <select
+              value={filters.status}
+              onChange={(e) => setFilters({ ...filters, status: e.target.value })}
+              className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            >
+              <option value="">All Statuses</option>
+              <option value="confirmed">Confirmed</option>
+              <option value="cancelled">Cancelled</option>
+              <option value="rescheduled">Rescheduled</option>
+            </select>
+          </div>
+          
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-2">Date Range</label>
+            <select
+              value={filters.dateRange}
+              onChange={(e) => setFilters({ ...filters, dateRange: e.target.value })}
+              className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            >
+              <option value="">All Dates</option>
+              <option value="today">Today</option>
+              <option value="this_week">This Week</option>
+              <option value="this_month">This Month</option>
+              <option value="upcoming">Upcoming</option>
+              <option value="past">Past</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      {/* Meeting Statistics */}
+      <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
+        <div className="bg-white p-6 rounded-xl shadow-sm">
+          <h3 className="text-lg font-semibold text-gray-700">Total Meetings</h3>
+          <p className="text-3xl font-bold text-blue-600 mt-2">{meetings.length}</p>
+        </div>
+        <div className="bg-white p-6 rounded-xl shadow-sm">
+          <h3 className="text-lg font-semibold text-gray-700">Confirmed</h3>
+          <p className="text-3xl font-bold text-green-600 mt-2">
+            {meetings.filter(m => m.status === 'confirmed').length}
+          </p>
+        </div>
+        <div className="bg-white p-6 rounded-xl shadow-sm">
+          <h3 className="text-lg font-semibold text-gray-700">Cancelled</h3>
+          <p className="text-3xl font-bold text-red-600 mt-2">
+            {meetings.filter(m => m.status === 'cancelled').length}
+          </p>
+        </div>
+        <div className="bg-white p-6 rounded-xl shadow-sm">
+          <h3 className="text-lg font-semibold text-gray-700">Upcoming</h3>
+          <p className="text-3xl font-bold text-purple-600 mt-2">
+            {meetings.filter(m => new Date(m.start_time) > new Date()).length}
+          </p>
+        </div>
+      </div>
+
+      {/* Meetings List */}
+      <div className="bg-white rounded-xl shadow-sm p-6">
+        <div className="flex justify-between items-center mb-6">
+          <h3 className="text-xl font-semibold text-gray-900">
+            Your Meetings ({filteredMeetings.length})
+          </h3>
+          <div className="text-sm text-gray-500">
+            Showing {filteredMeetings.length} of {meetings.length} meetings
+          </div>
+        </div>
+
+        {filteredMeetings.length === 0 ? (
+          <div className="text-center py-12">
+            <div className="text-6xl mb-4">📅</div>
+            <p className="text-gray-500 mb-4">No meetings found matching your criteria</p>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {filteredMeetings.map(meeting => (
+              <MeetingCard key={meeting.id} meeting={meeting} />
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Edit Meeting Modal would go here - simplified for now */}
+      {showEditModal && selectedMeeting && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+          <div className="bg-white rounded-xl p-6 max-w-md w-full mx-4">
+            <h3 className="text-lg font-semibold mb-4">Meeting Details</h3>
+            <div className="space-y-3 text-sm">
+              <p><strong>Title:</strong> {selectedMeeting.title}</p>
+              <p><strong>Description:</strong> {selectedMeeting.description}</p>
+              <p><strong>Date:</strong> {new Date(selectedMeeting.start_time).toLocaleDateString()}</p>
+              <p><strong>Time:</strong> {new Date(selectedMeeting.start_time).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})} - {new Date(selectedMeeting.end_time).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</p>
+              <p><strong>Status:</strong> {selectedMeeting.status}</p>
+            </div>
+            <div className="flex justify-end space-x-3 mt-6">
+              <button
+                onClick={() => {
+                  setShowEditModal(false);
+                  setSelectedMeeting(null);
+                }}
+                className="px-4 py-2 text-gray-600 bg-gray-100 rounded-lg hover:bg-gray-200"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
 // Enhanced Admin Panel Component
 const EnhancedAdminPanel = ({ onDataUpdated }) => {
   const [activeAdminTab, setActiveAdminTab] = useState('users');
