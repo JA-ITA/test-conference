@@ -794,18 +794,39 @@ const EnhancedCalendarView = () => {
   const fetchCalendarData = async () => {
     setLoading(true);
     try {
+      // Use the enhanced calendar API that shows all meetings
+      const startOfMonth = new Date(currentDate.getFullYear(), currentDate.getMonth(), 1);
+      const endOfMonth = new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 0);
+      
       const params = {
+        start_date: startOfMonth.toISOString(),
+        end_date: endOfMonth.toISOString(),
         room_id: selectedRoom || undefined,
-        location_id: selectedLocation || undefined
+        location_id: selectedLocation || undefined,
+        include_cancelled: true // Show cancelled meetings too
       };
 
       const response = await axios.get(
-        `${API}/calendar/monthly/${currentDate.getFullYear()}/${currentDate.getMonth() + 1}`,
+        `${API}/meetings/calendar/all`,
         { params }
       );
       setCalendarEvents(response.data.events);
     } catch (error) {
       console.error('Error fetching calendar data:', error);
+      // Fallback to old API if new one fails
+      try {
+        const params = {
+          room_id: selectedRoom || undefined,
+          location_id: selectedLocation || undefined
+        };
+        const response = await axios.get(
+          `${API}/calendar/monthly/${currentDate.getFullYear()}/${currentDate.getMonth() + 1}`,
+          { params }
+        );
+        setCalendarEvents(response.data.events);
+      } catch (fallbackError) {
+        console.error('Fallback calendar API also failed:', fallbackError);
+      }
     } finally {
       setLoading(false);
     }
