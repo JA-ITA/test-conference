@@ -1975,6 +1975,10 @@ const EnhancedAdminPanel = ({ onDataUpdated }) => {
         <EnhancedRoomManagement rooms={rooms} locations={locations} onUpdated={fetchAdminData} />
       )}
 
+      {activeAdminTab === 'custom-fields' && (
+        <CustomFieldsManagement />
+      )}
+
       {activeAdminTab === 'settings' && (
         <SystemSettings />
       )}
