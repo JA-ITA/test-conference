@@ -543,6 +543,10 @@ const Dashboard = () => {
           <MyMeetingsView onDataUpdated={fetchDashboardData} />
         )}
 
+        {activeTab === 'meeting-management' && (
+          <ComprehensiveMeetingManagement />
+        )}
+
         {activeTab === 'profile' && (
           <ProfileSettings />
         )}
