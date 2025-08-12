@@ -405,13 +405,14 @@ class ComprehensiveConferenceRoomBookingTester:
 
     def test_conflict_detection(self):
         """Test meeting conflict detection"""
-        if not self.rooms or not self.meeting_id:
-            print("❌ No room or existing meeting for conflict test")
+        if not self.rooms:
+            print("❌ No room for conflict test")
             return False
             
-        # Try to create a conflicting meeting
+        # Try to create a conflicting meeting with existing meeting
         room = self.rooms[0]
-        start_time = datetime.now() + timedelta(days=1)  # Same day as previous meeting
+        # Use same time as the meeting we just created
+        start_time = datetime.now() + timedelta(days=3)
         end_time = start_time + timedelta(hours=1)  # Overlapping time
         
         conflicting_meeting_data = {
