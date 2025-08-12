@@ -496,6 +496,7 @@ const Dashboard = () => {
               { id: 'calendar', label: 'Calendar', icon: '📅' },
               { id: 'book-meeting', label: 'Book Meeting', icon: '➕' },
               { id: 'my-meetings', label: 'My Meetings', icon: '📋' },
+              { id: 'meeting-management', label: 'Meeting Management', icon: '📅' },
               ...(isAdmin ? [
                 { id: 'user-approval', label: 'User Approvals', icon: '👥' },
                 { id: 'admin', label: 'Admin Panel', icon: '⚙️' },
