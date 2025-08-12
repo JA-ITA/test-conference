@@ -361,7 +361,8 @@ class ComprehensiveConferenceRoomBookingTester:
             return False
             
         room = self.rooms[0]
-        start_time = datetime.now() + timedelta(days=1)
+        # Use a time further in the future to avoid conflicts
+        start_time = datetime.now() + timedelta(days=3)
         end_time = start_time + timedelta(hours=2)
         
         meeting_data = {
