@@ -257,6 +257,7 @@ class MeetingUpdate(BaseModel):
     invitees: Optional[List[Invitee]] = None
     catering_requests: Optional[List[CateringItem]] = None
     equipment_requests: Optional[List[EquipmentRequest]] = None
+    custom_field_values: Optional[Dict[str, Any]] = None  # Support custom fields
 
 class NotificationTemplate(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
