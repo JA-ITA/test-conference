@@ -1808,35 +1808,409 @@ const EnhancedLocationManagement = ({ locations, onUpdated }) => {
   );
 };
 
-// Enhanced Room Management Component (simplified for space)
+// Enhanced Room Management Component
 const EnhancedRoomManagement = ({ rooms, locations, onUpdated }) => {
+  const [editingRoom, setEditingRoom] = useState(null);
+  const [showAddRoom, setShowAddRoom] = useState(false);
+  const [formData, setFormData] = useState({
+    name: '',
+    location_id: '',
+    capacity: '',
+    description: '',
+    equipment: [],
+    features: []
+  });
+  const [loading, setLoading] = useState(false);
+  const [newEquipment, setNewEquipment] = useState({ name: '', quantity: 1 });
+  const [newFeature, setNewFeature] = useState('');
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setLoading(true);
+    try {
+      const roomData = {
+        ...formData,
+        capacity: parseInt(formData.capacity)
+      };
+
+      if (editingRoom) {
+        await axios.put(`${API}/rooms/${editingRoom.id}`, roomData);
+      } else {
+        await axios.post(`${API}/rooms`, roomData);
+      }
+      
+      onUpdated();
+      setEditingRoom(null);
+      setShowAddRoom(false);
+      setFormData({
+        name: '',
+        location_id: '',
+        capacity: '',
+        description: '',
+        equipment: [],
+        features: []
+      });
+    } catch (error) {
+      alert('Failed to save room: ' + (error.response?.data?.detail || error.message));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSoftDelete = async (roomId) => {
+    if (window.confirm('Are you sure you want to deactivate this room?')) {
+      try {
+        await axios.patch(`${API}/rooms/${roomId}/soft-delete`);
+        onUpdated();
+      } catch (error) {
+        alert('Failed to deactivate room: ' + (error.response?.data?.detail || error.message));
+      }
+    }
+  };
+
+  const handleRestore = async (roomId) => {
+    try {
+      await axios.patch(`${API}/rooms/${roomId}/restore`);
+      onUpdated();
+    } catch (error) {
+      alert('Failed to restore room: ' + (error.response?.data?.detail || error.message));
+    }
+  };
+
+  const handlePermanentDelete = async (roomId) => {
+    if (window.confirm('Are you sure you want to permanently delete this room? This action cannot be undone.')) {
+      try {
+        await axios.delete(`${API}/rooms/${roomId}`);
+        onUpdated();
+      } catch (error) {
+        alert('Failed to delete room: ' + (error.response?.data?.detail || error.message));
+      }
+    }
+  };
+
+  const startEdit = (room) => {
+    setEditingRoom(room);
+    setFormData({
+      name: room.name,
+      location_id: room.location_id,
+      capacity: room.capacity.toString(),
+      description: room.description || '',
+      equipment: room.equipment || [],
+      features: room.features || []
+    });
+  };
+
+  const addEquipment = () => {
+    if (newEquipment.name && newEquipment.quantity > 0) {
+      setFormData({
+        ...formData,
+        equipment: [...formData.equipment, { ...newEquipment }]
+      });
+      setNewEquipment({ name: '', quantity: 1 });
+    }
+  };
+
+  const removeEquipment = (index) => {
+    setFormData({
+      ...formData,
+      equipment: formData.equipment.filter((_, i) => i !== index)
+    });
+  };
+
+  const addFeature = () => {
+    if (newFeature && !formData.features.includes(newFeature)) {
+      setFormData({
+        ...formData,
+        features: [...formData.features, newFeature]
+      });
+      setNewFeature('');
+    }
+  };
+
+  const removeFeature = (feature) => {
+    setFormData({
+      ...formData,
+      features: formData.features.filter(f => f !== feature)
+    });
+  };
+
   return (
-    <div className="bg-white rounded-xl shadow-sm p-6">
-      <h3 className="text-xl font-semibold text-gray-900 mb-4">Room Management</h3>
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {rooms.map(room => {
-          const location = locations.find(loc => loc.id === room.location_id);
-          return (
-            <div
-              key={room.id}
-              className={`border rounded-lg p-4 ${room.is_active ? 'border-blue-200 bg-blue-50' : 'border-gray-200 bg-gray-50'}`}
-            >
-              <h4 className="font-semibold text-gray-900">{room.name}</h4>
-              <p className="text-sm text-gray-600">
-                {location?.name || 'Unknown Location'} | Capacity: {room.capacity}
-              </p>
-              <div className="mt-2">
-                <span 
-                  className={`px-2 py-1 rounded text-xs font-medium ${
-                    room.is_active ? 'bg-blue-100 text-blue-800' : 'bg-gray-100 text-gray-800'
-                  }`}
+    <div className="space-y-6">
+      <div className="bg-white rounded-xl shadow-sm p-6">
+        <div className="flex justify-between items-center mb-4">
+          <h3 className="text-xl font-semibold text-gray-900">Room Management</h3>
+          <button
+            onClick={() => setShowAddRoom(true)}
+            className="bg-indigo-600 text-white px-4 py-2 rounded-lg hover:bg-indigo-700 font-medium"
+          >
+            Add Room
+          </button>
+        </div>
+
+        {(showAddRoom || editingRoom) && (
+          <form onSubmit={handleSubmit} className="border border-gray-200 rounded-lg p-6 mb-6">
+            <h4 className="font-medium mb-4">
+              {editingRoom ? 'Edit Room' : 'Add New Room'}
+            </h4>
+            
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-2">Room Name *</label>
+                <input
+                  type="text"
+                  value={formData.name}
+                  onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                  className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  required
+                />
+              </div>
+              
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-2">Location *</label>
+                <select
+                  value={formData.location_id}
+                  onChange={(e) => setFormData({ ...formData, location_id: e.target.value })}
+                  className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  required
                 >
-                  {room.is_active ? 'Active' : 'Inactive'}
-                </span>
+                  <option value="">Select Location</option>
+                  {locations.filter(loc => loc.is_active).map(location => (
+                    <option key={location.id} value={location.id}>{location.name}</option>
+                  ))}
+                </select>
+              </div>
+              
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-2">Capacity *</label>
+                <input
+                  type="number"
+                  value={formData.capacity}
+                  onChange={(e) => setFormData({ ...formData, capacity: e.target.value })}
+                  className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  min="1"
+                  required
+                />
               </div>
             </div>
-          );
-        })}
+
+            <div className="mb-4">
+              <label className="block text-sm font-medium text-gray-700 mb-2">Description</label>
+              <textarea
+                value={formData.description}
+                onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+                className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                rows="3"
+              />
+            </div>
+
+            {/* Equipment Section */}
+            <div className="mb-4">
+              <label className="block text-sm font-medium text-gray-700 mb-2">Equipment</label>
+              <div className="flex space-x-2 mb-2">
+                <input
+                  type="text"
+                  placeholder="Equipment name"
+                  value={newEquipment.name}
+                  onChange={(e) => setNewEquipment({ ...newEquipment, name: e.target.value })}
+                  className="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                />
+                <input
+                  type="number"
+                  placeholder="Qty"
+                  value={newEquipment.quantity}
+                  onChange={(e) => setNewEquipment({ ...newEquipment, quantity: parseInt(e.target.value) || 1 })}
+                  className="w-20 border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                  min="1"
+                />
+                <button
+                  type="button"
+                  onClick={addEquipment}
+                  className="bg-green-600 text-white px-3 py-2 rounded-lg hover:bg-green-700 text-sm"
+                >
+                  Add
+                </button>
+              </div>
+              <div className="space-y-1">
+                {formData.equipment.map((eq, index) => (
+                  <div key={index} className="flex items-center justify-between bg-gray-50 px-3 py-1 rounded">
+                    <span className="text-sm">{eq.name} (Qty: {eq.quantity})</span>
+                    <button
+                      type="button"
+                      onClick={() => removeEquipment(index)}
+                      className="text-red-600 hover:text-red-800 text-sm"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Features Section */}
+            <div className="mb-6">
+              <label className="block text-sm font-medium text-gray-700 mb-2">Features</label>
+              <div className="flex space-x-2 mb-2">
+                <input
+                  type="text"
+                  placeholder="Feature name"
+                  value={newFeature}
+                  onChange={(e) => setNewFeature(e.target.value)}
+                  className="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                />
+                <button
+                  type="button"
+                  onClick={addFeature}
+                  className="bg-blue-600 text-white px-3 py-2 rounded-lg hover:bg-blue-700 text-sm"
+                >
+                  Add
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {formData.features.map((feature, index) => (
+                  <span
+                    key={index}
+                    className="bg-blue-100 text-blue-800 px-2 py-1 rounded text-xs flex items-center space-x-1"
+                  >
+                    <span>{feature}</span>
+                    <button
+                      type="button"
+                      onClick={() => removeFeature(feature)}
+                      className="text-blue-600 hover:text-blue-800"
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex space-x-3">
+              <button
+                type="submit"
+                disabled={loading}
+                className="bg-green-600 text-white px-4 py-2 rounded-lg hover:bg-green-700 disabled:opacity-50"
+              >
+                {loading ? 'Saving...' : (editingRoom ? 'Update' : 'Create')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingRoom(null);
+                  setShowAddRoom(false);
+                  setFormData({
+                    name: '',
+                    location_id: '',
+                    capacity: '',
+                    description: '',
+                    equipment: [],
+                    features: []
+                  });
+                }}
+                className="bg-gray-500 text-white px-4 py-2 rounded-lg hover:bg-gray-600"
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        )}
+
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {rooms.map(room => {
+            const location = locations.find(loc => loc.id === room.location_id);
+            return (
+              <div
+                key={room.id}
+                className={`border rounded-lg p-4 ${
+                  room.is_active 
+                    ? 'border-blue-200 bg-blue-50' 
+                    : 'border-gray-300 bg-gray-100'
+                }`}
+              >
+                <div className="flex justify-between items-start mb-2">
+                  <div className="flex-1">
+                    <h4 className="font-semibold text-gray-900">{room.name}</h4>
+                    <p className="text-sm text-gray-600">
+                      {location?.name || 'Unknown Location'}
+                    </p>
+                    <p className="text-sm text-gray-500">
+                      Capacity: {room.capacity} people
+                    </p>
+                  </div>
+                  <span 
+                    className={`px-2 py-1 rounded text-xs font-medium ${
+                      room.is_active 
+                        ? 'bg-green-100 text-green-800' 
+                        : 'bg-red-100 text-red-800'
+                    }`}
+                  >
+                    {room.is_active ? 'Active' : 'Inactive'}
+                  </span>
+                </div>
+                
+                {room.description && (
+                  <p className="text-sm text-gray-600 mb-2">{room.description}</p>
+                )}
+                
+                {room.equipment && room.equipment.length > 0 && (
+                  <div className="mb-2">
+                    <p className="text-xs font-medium text-gray-700 mb-1">Equipment:</p>
+                    <div className="text-xs text-gray-600">
+                      {room.equipment.map((eq, i) => (
+                        <span key={i} className="mr-2">{eq.name} ({eq.quantity})</span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                
+                {room.features && room.features.length > 0 && (
+                  <div className="mb-3">
+                    <p className="text-xs font-medium text-gray-700 mb-1">Features:</p>
+                    <div className="flex flex-wrap gap-1">
+                      {room.features.map((feature, i) => (
+                        <span key={i} className="bg-gray-200 text-gray-700 px-2 py-1 rounded text-xs">
+                          {feature}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                
+                <div className="flex items-center justify-between space-x-2 text-xs">
+                  <button
+                    onClick={() => startEdit(room)}
+                    className="text-indigo-600 hover:text-indigo-800 font-medium"
+                  >
+                    Edit
+                  </button>
+                  
+                  {room.is_active ? (
+                    <button
+                      onClick={() => handleSoftDelete(room.id)}
+                      className="text-orange-600 hover:text-orange-800 font-medium"
+                    >
+                      Deactivate
+                    </button>
+                  ) : (
+                    <div className="flex space-x-2">
+                      <button
+                        onClick={() => handleRestore(room.id)}
+                        className="text-green-600 hover:text-green-800 font-medium"
+                      >
+                        Restore
+                      </button>
+                      <button
+                        onClick={() => handlePermanentDelete(room.id)}
+                        className="text-red-600 hover:text-red-800 font-medium"
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
       </div>
     </div>
   );
