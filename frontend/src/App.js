@@ -1059,6 +1059,25 @@ const EnhancedBookMeetingForm = ({ locations, rooms, equipment, onMeetingCreated
       console.error('Error fetching custom fields:', error);
     }
   };
+
+  useEffect(() => {
+    // Filter rooms and equipment by location
+    if (formData.location_id) {
+      const filteredRooms = rooms.filter(room => 
+        room.location_id === formData.location_id && room.is_active
+      );
+      const filteredEquipment = equipment.filter(eq => 
+        eq.location_id === formData.location_id
+      );
+      setAvailableRooms(filteredRooms);
+      setAvailableEquipment(filteredEquipment);
+      // Reset room selection if current room is not in new location
+      if (formData.room_id && !filteredRooms.find(room => room.id === formData.room_id)) {
+        setFormData(prev => ({ ...prev, room_id: '' }));
+      }
+    } else {
+      setAvailableRooms([]);
+      setAvailableEquipment([]);
       setFormData(prev => ({ ...prev, room_id: '' }));
     }
   }, [formData.location_id, rooms, equipment]);
