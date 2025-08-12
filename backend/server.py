@@ -1276,7 +1276,140 @@ async def create_equipment(equipment_data: EquipmentCreate, current_user: User =
     await db.equipment.insert_one(equipment.dict())
     return equipment
 
-# Enhanced Meeting/Booking Management Routes
+# Enhanced Room Management with Soft Delete
+@api_router.patch("/rooms/{room_id}/restore")
+async def restore_room(
+    room_id: str,
+    current_user: User = Depends(get_admin_user),
+    background_tasks: BackgroundTasks = BackgroundTasks()
+):
+    """Restore a previously deleted room"""
+    result = await db.rooms.update_one(
+        {"id": room_id}, 
+        {"$set": {"is_active": True, "updated_at": datetime.utcnow()}}
+    )
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Room not found")
+    
+    # Log audit action
+    background_tasks.add_task(
+        log_audit_action,
+        action=AuditAction.ROOM_UPDATED,
+        user_id=current_user.id,
+        user_email=current_user.email,
+        resource_type="room",
+        resource_id=room_id,
+        details={"action": "room_restored"}
+    )
+    
+    return {"message": "Room restored successfully"}
+
+@api_router.patch("/rooms/{room_id}/soft-delete")
+async def soft_delete_room(
+    room_id: str,
+    current_user: User = Depends(get_admin_user),
+    background_tasks: BackgroundTasks = BackgroundTasks()
+):
+    """Soft delete a room (mark as inactive instead of permanent deletion)"""
+    result = await db.rooms.update_one(
+        {"id": room_id}, 
+        {"$set": {"is_active": False, "updated_at": datetime.utcnow()}}
+    )
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Room not found")
+    
+    # Log audit action
+    background_tasks.add_task(
+        log_audit_action,
+        action=AuditAction.ROOM_UPDATED,
+        user_id=current_user.id,
+        user_email=current_user.email,
+        resource_type="room",
+        resource_id=room_id,
+        details={"action": "room_soft_deleted"}
+    )
+    
+    return {"message": "Room deactivated successfully"}
+
+# Custom Booking Fields Management
+class CustomField(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    name: str
+    field_type: str  # text, number, select, checkbox, date, textarea
+    label: str
+    placeholder: Optional[str] = None
+    required: bool = False
+    options: List[str] = []  # For select fields
+    is_active: bool = True
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_by: str
+
+class CustomFieldCreate(BaseModel):
+    name: str
+    field_type: str
+    label: str
+    placeholder: Optional[str] = None
+    required: bool = False
+    options: List[str] = []
+
+class CustomFieldUpdate(BaseModel):
+    name: Optional[str] = None
+    field_type: Optional[str] = None
+    label: Optional[str] = None
+    placeholder: Optional[str] = None
+    required: Optional[bool] = None
+    options: Optional[List[str]] = None
+    is_active: Optional[bool] = None
+
+@api_router.get("/custom-fields", response_model=List[CustomField])
+async def get_custom_fields(
+    include_inactive: bool = False,
+    current_user: User = Depends(get_current_user)
+):
+    """Get all custom booking fields"""
+    query = {} if include_inactive else {"is_active": True}
+    fields = await db.custom_fields.find(query).to_list(1000)
+    return [CustomField(**field) for field in fields]
+
+@api_router.post("/custom-fields", response_model=CustomField)
+async def create_custom_field(
+    field_data: CustomFieldCreate,
+    current_user: User = Depends(get_admin_user)
+):
+    """Create a new custom booking field"""
+    custom_field = CustomField(**field_data.dict(), created_by=current_user.id)
+    await db.custom_fields.insert_one(custom_field.dict())
+    return custom_field
+
+@api_router.put("/custom-fields/{field_id}", response_model=CustomField)
+async def update_custom_field(
+    field_id: str,
+    field_data: CustomFieldUpdate,
+    current_user: User = Depends(get_admin_user)
+):
+    """Update a custom booking field"""
+    update_data = {k: v for k, v in field_data.dict().items() if v is not None}
+    
+    result = await db.custom_fields.update_one({"id": field_id}, {"$set": update_data})
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Custom field not found")
+    
+    updated_field = await db.custom_fields.find_one({"id": field_id})
+    return CustomField(**updated_field)
+
+@api_router.delete("/custom-fields/{field_id}")
+async def delete_custom_field(
+    field_id: str,
+    current_user: User = Depends(get_admin_user)
+):
+    """Delete a custom booking field"""
+    result = await db.custom_fields.delete_one({"id": field_id})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Custom field not found")
+    
+    return {"message": "Custom field deleted successfully"}
+
+# Enhanced Meeting Management Routes
 @api_router.get("/meetings", response_model=List[Meeting])
 async def get_meetings(
     start_date: Optional[str] = None,
