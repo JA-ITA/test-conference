@@ -1944,6 +1944,7 @@ const EnhancedAdminPanel = ({ onDataUpdated }) => {
             { id: 'users', label: 'User Management', icon: '👥' },
             { id: 'locations', label: 'Locations', icon: '🏢' },
             { id: 'rooms', label: 'Rooms', icon: '🏠' },
+            { id: 'custom-fields', label: 'Custom Fields', icon: '📝' },
             { id: 'settings', label: 'Settings', icon: '⚙️' }
           ].map((tab) => (
             <button
