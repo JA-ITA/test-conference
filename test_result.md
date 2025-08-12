@@ -273,13 +273,9 @@ metadata:
 
 test_plan:
   current_focus:
-    - "Backend API functionality testing"
     - "Frontend UI components testing"
-    - "Authentication flow testing"
-    - "Room booking functionality testing"
-    - "Admin panel functionality testing"
   stuck_tasks: []
-  test_all: true
+  test_all: false
   test_priority: "high_first"
 
 agent_communication:
