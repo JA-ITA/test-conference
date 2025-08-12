@@ -2070,6 +2070,337 @@ const EnhancedUserManagement = ({ users, onUpdated }) => {
   );
 };
 
+// Custom Fields Management Component
+const CustomFieldsManagement = () => {
+  const [customFields, setCustomFields] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [showAddField, setShowAddField] = useState(false);
+  const [editingField, setEditingField] = useState(null);
+  const [formData, setFormData] = useState({
+    name: '',
+    field_type: 'text',
+    label: '',
+    placeholder: '',
+    required: false,
+    options: []
+  });
+  const [newOption, setNewOption] = useState('');
+
+  useEffect(() => {
+    fetchCustomFields();
+  }, []);
+
+  const fetchCustomFields = async () => {
+    try {
+      const response = await axios.get(`${API}/custom-fields?include_inactive=true`);
+      setCustomFields(response.data);
+    } catch (error) {
+      console.error('Error fetching custom fields:', error);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    try {
+      if (editingField) {
+        await axios.put(`${API}/custom-fields/${editingField.id}`, formData);
+      } else {
+        await axios.post(`${API}/custom-fields`, formData);
+      }
+      fetchCustomFields();
+      resetForm();
+    } catch (error) {
+      alert('Failed to save custom field: ' + (error.response?.data?.detail || error.message));
+    }
+  };
+
+  const handleDelete = async (fieldId) => {
+    if (window.confirm('Are you sure you want to delete this custom field?')) {
+      try {
+        await axios.delete(`${API}/custom-fields/${fieldId}`);
+        fetchCustomFields();
+      } catch (error) {
+        alert('Failed to delete custom field: ' + (error.response?.data?.detail || error.message));
+      }
+    }
+  };
+
+  const handleToggleActive = async (fieldId, isActive) => {
+    try {
+      await axios.put(`${API}/custom-fields/${fieldId}`, { is_active: !isActive });
+      fetchCustomFields();
+    } catch (error) {
+      alert('Failed to update custom field: ' + (error.response?.data?.detail || error.message));
+    }
+  };
+
+  const startEdit = (field) => {
+    setEditingField(field);
+    setFormData({
+      name: field.name,
+      field_type: field.field_type,
+      label: field.label,
+      placeholder: field.placeholder || '',
+      required: field.required,
+      options: field.options || []
+    });
+  };
+
+  const resetForm = () => {
+    setFormData({
+      name: '',
+      field_type: 'text',
+      label: '',
+      placeholder: '',
+      required: false,
+      options: []
+    });
+    setShowAddField(false);
+    setEditingField(null);
+    setNewOption('');
+  };
+
+  const addOption = () => {
+    if (newOption && !formData.options.includes(newOption)) {
+      setFormData({
+        ...formData,
+        options: [...formData.options, newOption]
+      });
+      setNewOption('');
+    }
+  };
+
+  const removeOption = (option) => {
+    setFormData({
+      ...formData,
+      options: formData.options.filter(o => o !== option)
+    });
+  };
+
+  if (loading) {
+    return <div className="text-center py-8">Loading custom fields...</div>;
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="bg-white rounded-xl shadow-sm p-6">
+        <div className="flex justify-between items-center mb-4">
+          <h3 className="text-xl font-semibold text-gray-900">Custom Booking Fields</h3>
+          <button
+            onClick={() => setShowAddField(true)}
+            className="bg-indigo-600 text-white px-4 py-2 rounded-lg hover:bg-indigo-700 font-medium"
+          >
+            Add Custom Field
+          </button>
+        </div>
+
+        {(showAddField || editingField) && (
+          <form onSubmit={handleSubmit} className="border border-gray-200 rounded-lg p-6 mb-6">
+            <h4 className="font-medium mb-4">
+              {editingField ? 'Edit Custom Field' : 'Add New Custom Field'}
+            </h4>
+            
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-2">Field Name *</label>
+                <input
+                  type="text"
+                  value={formData.name}
+                  onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                  className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  required
+                  placeholder="e.g., department, special_requirements"
+                />
+              </div>
+              
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-2">Field Type *</label>
+                <select
+                  value={formData.field_type}
+                  onChange={(e) => setFormData({ ...formData, field_type: e.target.value })}
+                  className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  required
+                >
+                  <option value="text">Text</option>
+                  <option value="textarea">Text Area</option>
+                  <option value="number">Number</option>
+                  <option value="select">Select Dropdown</option>
+                  <option value="checkbox">Checkbox</option>
+                  <option value="date">Date</option>
+                </select>
+              </div>
+              
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-2">Label *</label>
+                <input
+                  type="text"
+                  value={formData.label}
+                  onChange={(e) => setFormData({ ...formData, label: e.target.value })}
+                  className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  required
+                  placeholder="e.g., Department, Special Requirements"
+                />
+              </div>
+              
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-2">Placeholder</label>
+                <input
+                  type="text"
+                  value={formData.placeholder}
+                  onChange={(e) => setFormData({ ...formData, placeholder: e.target.value })}
+                  className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  placeholder="Optional placeholder text"
+                />
+              </div>
+            </div>
+
+            <div className="mb-4">
+              <label className="flex items-center">
+                <input
+                  type="checkbox"
+                  checked={formData.required}
+                  onChange={(e) => setFormData({ ...formData, required: e.target.checked })}
+                  className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+                />
+                <span className="ml-2 text-sm text-gray-700">Required Field</span>
+              </label>
+            </div>
+
+            {formData.field_type === 'select' && (
+              <div className="mb-4">
+                <label className="block text-sm font-medium text-gray-700 mb-2">Options</label>
+                <div className="flex space-x-2 mb-2">
+                  <input
+                    type="text"
+                    placeholder="Add option"
+                    value={newOption}
+                    onChange={(e) => setNewOption(e.target.value)}
+                    className="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                  />
+                  <button
+                    type="button"
+                    onClick={addOption}
+                    className="bg-green-600 text-white px-3 py-2 rounded-lg hover:bg-green-700 text-sm"
+                  >
+                    Add
+                  </button>
+                </div>
+                <div className="space-y-1">
+                  {formData.options.map((option, index) => (
+                    <div key={index} className="flex items-center justify-between bg-gray-50 px-3 py-1 rounded">
+                      <span className="text-sm">{option}</span>
+                      <button
+                        type="button"
+                        onClick={() => removeOption(option)}
+                        className="text-red-600 hover:text-red-800 text-sm"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="flex space-x-3">
+              <button
+                type="submit"
+                className="bg-green-600 text-white px-4 py-2 rounded-lg hover:bg-green-700"
+              >
+                {editingField ? 'Update' : 'Create'}
+              </button>
+              <button
+                type="button"
+                onClick={resetForm}
+                className="bg-gray-500 text-white px-4 py-2 rounded-lg hover:bg-gray-600"
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        )}
+
+        <div className="space-y-4">
+          {customFields.length === 0 ? (
+            <div className="text-center py-8">
+              <div className="text-6xl mb-4">📝</div>
+              <p className="text-gray-500 mb-4">No custom fields created yet</p>
+            </div>
+          ) : (
+            customFields.map(field => (
+              <div
+                key={field.id}
+                className={`border rounded-lg p-4 ${
+                  field.is_active ? 'border-green-200 bg-green-50' : 'border-gray-300 bg-gray-100'
+                }`}
+              >
+                <div className="flex justify-between items-start">
+                  <div className="flex-1">
+                    <h4 className="font-semibold text-gray-900">{field.label}</h4>
+                    <p className="text-sm text-gray-600 mt-1">
+                      <strong>Name:</strong> {field.name} | 
+                      <strong> Type:</strong> {field.field_type} | 
+                      <strong> Required:</strong> {field.required ? 'Yes' : 'No'}
+                    </p>
+                    {field.placeholder && (
+                      <p className="text-sm text-gray-500 mt-1">
+                        <strong>Placeholder:</strong> {field.placeholder}
+                      </p>
+                    )}
+                    {field.options && field.options.length > 0 && (
+                      <div className="mt-2">
+                        <p className="text-sm font-medium text-gray-700">Options:</p>
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {field.options.map((option, i) => (
+                            <span key={i} className="bg-blue-100 text-blue-800 px-2 py-1 rounded text-xs">
+                              {option}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex items-center space-x-2">
+                    <span 
+                      className={`px-2 py-1 rounded text-xs font-medium ${
+                        field.is_active ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'
+                      }`}
+                    >
+                      {field.is_active ? 'Active' : 'Inactive'}
+                    </span>
+                    <button
+                      onClick={() => startEdit(field)}
+                      className="text-indigo-600 hover:text-indigo-800 text-sm"
+                    >
+                      Edit
+                    </button>
+                    <button
+                      onClick={() => handleToggleActive(field.id, field.is_active)}
+                      className={`text-sm ${
+                        field.is_active ? 'text-orange-600 hover:text-orange-800' : 'text-green-600 hover:text-green-800'
+                      }`}
+                    >
+                      {field.is_active ? 'Deactivate' : 'Activate'}
+                    </button>
+                    <button
+                      onClick={() => handleDelete(field.id)}
+                      className="text-red-600 hover:text-red-800 text-sm"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
 // Enhanced Location Management Component
 const EnhancedLocationManagement = ({ locations, onUpdated }) => {
   const [editingLocation, setEditingLocation] = useState(null);
